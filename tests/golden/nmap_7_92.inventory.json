@@ -1,0 +1,140 @@
+{
+  "hosts": [
+    {
+      "addresses": [
+        {
+          "addr": "198.51.100.3",
+          "addrtype": "ipv4",
+          "vendor": null
+        }
+      ],
+      "host_scripts": [],
+      "hostnames": [],
+      "ports": [
+        {
+          "cpe": [],
+          "portid": 5432,
+          "protocol": "tcp",
+          "reason": "no-response",
+          "scripts": [],
+          "service": {
+            "conf": 3,
+            "extrainfo": null,
+            "method": "table",
+            "name": "postgresql",
+            "product": null,
+            "version": null
+          },
+          "state": "filtered"
+        }
+      ],
+      "status": {
+        "reason": "syn-ack",
+        "state": "up"
+      }
+    },
+    {
+      "addresses": [
+        {
+          "addr": "198.51.100.20",
+          "addrtype": "ipv4",
+          "vendor": null
+        }
+      ],
+      "host_scripts": [],
+      "hostnames": [
+        {
+          "name": "app.example.test",
+          "type": "PTR"
+        },
+        {
+          "name": "svc-b.example.test",
+          "type": "user"
+        }
+      ],
+      "ports": [
+        {
+          "cpe": [
+            "cpe:/a:openbsd:openssh:8.9p1"
+          ],
+          "portid": 22,
+          "protocol": "tcp",
+          "reason": "syn-ack",
+          "scripts": [],
+          "service": {
+            "conf": 10,
+            "extrainfo": "Ubuntu 3ubuntu0.7; protocol 2.0",
+            "method": "probed",
+            "name": "ssh",
+            "product": "OpenSSH",
+            "version": "8.9p1"
+          },
+          "state": "open"
+        },
+        {
+          "cpe": [],
+          "portid": 80,
+          "protocol": "tcp",
+          "reason": "reset",
+          "scripts": [],
+          "service": {
+            "conf": 3,
+            "extrainfo": null,
+            "method": "table",
+            "name": "http",
+            "product": null,
+            "version": null
+          },
+          "state": "closed"
+        },
+        {
+          "cpe": [],
+          "portid": 8443,
+          "protocol": "tcp",
+          "reason": "syn-ack",
+          "scripts": [
+            {
+              "id": "ssl-cert",
+              "output": "Subject: commonName=app.example.test\nIssuer: commonName=Test CA",
+              "sha256": "9b9e7b281ef550a1920be115b9a894aba0607ba4517ec205894acfdfd1b40346"
+            }
+          ],
+          "service": {
+            "conf": 3,
+            "extrainfo": null,
+            "method": "table",
+            "name": "https-alt",
+            "product": null,
+            "tunnel": "ssl",
+            "version": null
+          },
+          "state": "open"
+        }
+      ],
+      "status": {
+        "reason": "syn-ack",
+        "state": "up"
+      }
+    }
+  ],
+  "run_metadata": {
+    "args": "nmap -sV -sC -oX nmap_7_92.xml 198.51.100.3 198.51.100.20",
+    "elapsed_seconds": 11.02,
+    "exit": "success",
+    "finished_str": "Sat Mar 09 16:00:11 2024",
+    "finished_time": 1710000011,
+    "hosts_down": 0,
+    "hosts_total": 2,
+    "hosts_up": 2,
+    "start": 1710000000,
+    "start_str": "Sat Mar 09 16:00:00 2024",
+    "summary": "Nmap done at Sat Mar 09 16:00:11 2024; 2 IP addresses (2 hosts up) scanned in 11.02 seconds"
+  },
+  "scan_metadata": {
+    "nmap_version": "7.92",
+    "profile_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "scanner": "nmap",
+    "xml_output_version": "1.05"
+  },
+  "schema_version": "1"
+}

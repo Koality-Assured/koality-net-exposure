@@ -1,0 +1,164 @@
+{
+  "hosts": [
+    {
+      "addresses": [
+        {
+          "addr": "192.0.2.2",
+          "addrtype": "ipv4",
+          "vendor": null
+        }
+      ],
+      "host_scripts": [],
+      "hostnames": [
+        {
+          "name": "gw.example.test",
+          "type": "PTR"
+        }
+      ],
+      "ports": [
+        {
+          "cpe": [
+            "cpe:/a:apache:http_server:2.4.41"
+          ],
+          "portid": 80,
+          "protocol": "tcp",
+          "reason": "syn-ack",
+          "scripts": [],
+          "service": {
+            "conf": 10,
+            "extrainfo": null,
+            "method": "probed",
+            "name": "http",
+            "product": "Apache httpd",
+            "version": "2.4.41"
+          },
+          "state": "open"
+        }
+      ],
+      "status": {
+        "reason": "echo-reply",
+        "state": "up"
+      }
+    },
+    {
+      "addresses": [
+        {
+          "addr": "192.0.2.10",
+          "addrtype": "ipv4",
+          "vendor": null
+        }
+      ],
+      "host_scripts": [
+        {
+          "id": "clock-skew",
+          "output": "0s",
+          "sha256": "cc21f265975e48b967a0601c0d204e0cd82dc43f6ff6223538008e63d6265f43"
+        }
+      ],
+      "hostnames": [
+        {
+          "name": "api.example.test",
+          "type": "user"
+        },
+        {
+          "name": "web.example.test",
+          "type": "PTR"
+        }
+      ],
+      "ports": [
+        {
+          "cpe": [
+            "cpe:/a:openbsd:openssh:8.2p1",
+            "cpe:/o:linux:linux_kernel"
+          ],
+          "portid": 22,
+          "protocol": "tcp",
+          "reason": "syn-ack",
+          "scripts": [],
+          "service": {
+            "conf": 10,
+            "extrainfo": "Ubuntu 4ubuntu0.9; protocol 2.0",
+            "method": "probed",
+            "name": "ssh",
+            "ostype": "Linux",
+            "product": "OpenSSH",
+            "version": "8.2p1"
+          },
+          "state": "open"
+        },
+        {
+          "cpe": [
+            "cpe:/a:igor_sysoev:nginx:1.24.0",
+            "cpe:/o:linux:linux_kernel"
+          ],
+          "portid": 443,
+          "protocol": "tcp",
+          "reason": "syn-ack",
+          "scripts": [
+            {
+              "id": "http-server-header",
+              "output": "nginx/1.24.0 (Ubuntu)",
+              "sha256": "0f97b2a098380bfe61b36f4deb1f3443075dbda0c57585a598ce84be34085177"
+            },
+            {
+              "id": "http-title",
+              "output": "Example Synthetic Portal",
+              "sha256": "c2de4591252c83a54b3ad6d9892a4ccab1c32a7a49560c87b55f48a70e471e48"
+            }
+          ],
+          "service": {
+            "conf": 10,
+            "extrainfo": "Ubuntu",
+            "method": "probed",
+            "name": "http",
+            "ostype": "Linux",
+            "product": "nginx",
+            "tunnel": "ssl",
+            "version": "1.24.0"
+          },
+          "state": "open"
+        },
+        {
+          "cpe": [],
+          "portid": 53,
+          "protocol": "udp",
+          "reason": "no-response",
+          "scripts": [],
+          "service": {
+            "conf": 3,
+            "extrainfo": null,
+            "method": "table",
+            "name": "domain",
+            "product": null,
+            "version": null
+          },
+          "state": "open|filtered"
+        }
+      ],
+      "status": {
+        "reason": "echo-reply",
+        "state": "up"
+      }
+    }
+  ],
+  "run_metadata": {
+    "args": "nmap -sV -sC -oX nmap_7_80.xml 192.0.2.2 192.0.2.10",
+    "elapsed_seconds": 12.34,
+    "exit": "success",
+    "finished_str": "Tue Nov 14 22:13:32 2023",
+    "finished_time": 1700000012,
+    "hosts_down": 0,
+    "hosts_total": 2,
+    "hosts_up": 2,
+    "start": 1700000000,
+    "start_str": "Tue Nov 14 22:13:20 2023",
+    "summary": "Nmap done at Tue Nov 14 22:13:32 2023; 2 IP addresses (2 hosts up) scanned in 12.34 seconds"
+  },
+  "scan_metadata": {
+    "nmap_version": "7.80",
+    "profile_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "scanner": "nmap",
+    "xml_output_version": "1.04"
+  },
+  "schema_version": "1"
+}

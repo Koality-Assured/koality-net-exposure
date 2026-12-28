@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+dist/
+build/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.ruff_cache/
+*.coverage
+.coverage
+htmlcov/
+.mypy_cache/
+# Local scan artifacts and baselines MUST NOT be committed
+*.baseline.json
+.nexscan/
+scans/
