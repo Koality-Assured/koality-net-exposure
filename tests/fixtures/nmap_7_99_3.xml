@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/bin/../share/nmap/nmap.xsl" type="text/xsl"?>
+<!-- Synthetic fixture matching nmap 7.993 -oX format with IPv4, IPv6, MAC, and unknown drift tags (RFC 5737 TEST-NET-3 & RFC 3849 only) -->
+<nmaprun scanner="nmap" args="nmap -sV -sC -oX nmap_7_99_3.xml 203.0.113.2 203.0.113.10 2001:db8::1" start="1792713600" startstr="Fri Oct 23 00:00:00 2026" version="7.993" xmloutputversion="1.05">
+<scaninfo type="syn" protocol="tcp" numservices="1000" services="1-1000"/>
+<hosthint>
+  <status state="up" reason="arp-response" reason_ttl="0"/>
+  <address addr="203.0.113.10" addrtype="ipv4"/>
+  <address addr="00:00:5E:00:53:01" addrtype="mac" vendor="IANA Reserved"/>
+  <hostnames/>
+</hosthint>
+<taskprogress task="SYN Stealth Scan" time="1792713603" percent="75.00"/>
+<future_drift_tag note="ignored for DTD drift tolerance"/>
+<host starttime="1792713601" endtime="1792713609">
+  <status state="up" reason="echo-reply" reason_ttl="64"/>
+  <address addr="2001:db8::1" addrtype="ipv6"/>
+  <hostnames>
+    <hostname name="v6-edge.example.test" type="PTR"/>
+  </hostnames>
+  <ports>
+    <port protocol="tcp" portid="443">
+      <state state="open" reason="syn-ack" reason_ttl="64"/>
+      <service name="http" product="Caddy httpd" tunnel="ssl" method="probed" conf="10">
+        <cpe>cpe:/a:caddyserver:caddy</cpe>
+      </service>
+      <script id="http-title" output="Edge — Ready"/>
+    </port>
+  </ports>
+</host>
+<host starttime="1792713601" endtime="1792713612">
+  <status state="up" reason="arp-response" reason_ttl="0"/>
+  <address addr="00:00:5E:00:53:01" addrtype="mac" vendor="IANA Reserved"/>
+  <address addr="203.0.113.10" addrtype="ipv4"/>
+  <hostnames>
+    <hostname name="edge-10.example.test" type="PTR"/>
+  </hostnames>
+  <ports>
+    <port protocol="tcp" portid="10000">
+      <state state="open" reason="syn-ack" reason_ttl="64"/>
+      <service name="snet-sensor-mgmt" product="Synthetic Mgmt" version="2.1" method="probed" conf="9"/>
+    </port>
+    <port protocol="udp" portid="161">
+      <state state="open" reason="udp-response" reason_ttl="64"/>
+      <service name="snmp" product="SNMPv3 server" extrainfo="public" method="probed" conf="10"/>
+    </port>
+    <port protocol="tcp" portid="22">
+      <state state="open" reason="syn-ack" reason_ttl="64"/>
+      <service name="ssh" product="OpenSSH" version="9.9p1" extrainfo="protocol 2.0" method="probed" conf="10">
+        <cpe>cpe:/a:openbsd:openssh:9.9p1</cpe>
+      </service>
+      <script id="ssh-hostkey" output="256 aa:bb:cc:dd (ED25519)"/>
+    </port>
+  </ports>
+  <hostscript>
+    <script id="nbstat" output="SYNTH-HOST"/>
+    <script id="clock-skew" output="mean: -1s"/>
+  </hostscript>
+  <future_host_tag attr="tolerated"/>
+</host>
+<host starttime="1792713601" endtime="1792713607">
+  <status state="up" reason="echo-reply" reason_ttl="64"/>
+  <address addr="203.0.113.2" addrtype="ipv4"/>
+  <hostnames/>
+  <ports>
+    <port protocol="tcp" portid="443">
+      <state state="open" reason="syn-ack" reason_ttl="64"/>
+      <service name="https" method="table" conf="3"/>
+    </port>
+  </ports>
+</host>
+<runstats>
+  <finished time="1792713615" timestr="Fri Oct 23 00:00:15 2026" summary="Nmap done at Fri Oct 23 00:00:15 2026; 3 IP addresses (3 hosts up) scanned in 15.01 seconds" elapsed="15.01" exit="success"/>
+  <hosts up="3" down="0" total="3"/>
+</runstats>
+</nmaprun>

@@ -1,0 +1,198 @@
+{
+  "hosts": [
+    {
+      "addresses": [
+        {
+          "addr": "203.0.113.2",
+          "addrtype": "ipv4",
+          "vendor": null
+        }
+      ],
+      "host_scripts": [],
+      "hostnames": [],
+      "ports": [
+        {
+          "cpe": [],
+          "portid": 443,
+          "protocol": "tcp",
+          "reason": "syn-ack",
+          "scripts": [],
+          "service": {
+            "conf": 3,
+            "extrainfo": null,
+            "method": "table",
+            "name": "https",
+            "product": null,
+            "version": null
+          },
+          "state": "open"
+        }
+      ],
+      "status": {
+        "reason": "echo-reply",
+        "state": "up"
+      }
+    },
+    {
+      "addresses": [
+        {
+          "addr": "203.0.113.10",
+          "addrtype": "ipv4",
+          "vendor": null
+        },
+        {
+          "addr": "00:00:5E:00:53:01",
+          "addrtype": "mac",
+          "vendor": "IANA Reserved"
+        }
+      ],
+      "host_scripts": [
+        {
+          "id": "clock-skew",
+          "output": "mean: -1s",
+          "sha256": "0877ccb3aa3580ac0f14d0bd6d4b1309c538e767c05b163b334845c0029cf2ed"
+        },
+        {
+          "id": "nbstat",
+          "output": "SYNTH-HOST",
+          "sha256": "ae751e2c55e5efac263694889118b737de466af4d7e090191aadbdf7279bdf43"
+        }
+      ],
+      "hostnames": [
+        {
+          "name": "edge-10.example.test",
+          "type": "PTR"
+        }
+      ],
+      "ports": [
+        {
+          "cpe": [
+            "cpe:/a:openbsd:openssh:9.9p1"
+          ],
+          "portid": 22,
+          "protocol": "tcp",
+          "reason": "syn-ack",
+          "scripts": [
+            {
+              "id": "ssh-hostkey",
+              "output": "256 aa:bb:cc:dd (ED25519)",
+              "sha256": "aa8b73835c2cf44c5420bf1ac4d41bab8c574293189bc411f0e1e679b872e4d0"
+            }
+          ],
+          "service": {
+            "conf": 10,
+            "extrainfo": "protocol 2.0",
+            "method": "probed",
+            "name": "ssh",
+            "product": "OpenSSH",
+            "version": "9.9p1"
+          },
+          "state": "open"
+        },
+        {
+          "cpe": [],
+          "portid": 10000,
+          "protocol": "tcp",
+          "reason": "syn-ack",
+          "scripts": [],
+          "service": {
+            "conf": 9,
+            "extrainfo": null,
+            "method": "probed",
+            "name": "snet-sensor-mgmt",
+            "product": "Synthetic Mgmt",
+            "version": "2.1"
+          },
+          "state": "open"
+        },
+        {
+          "cpe": [],
+          "portid": 161,
+          "protocol": "udp",
+          "reason": "udp-response",
+          "scripts": [],
+          "service": {
+            "conf": 10,
+            "extrainfo": "public",
+            "method": "probed",
+            "name": "snmp",
+            "product": "SNMPv3 server",
+            "version": null
+          },
+          "state": "open"
+        }
+      ],
+      "status": {
+        "reason": "arp-response",
+        "state": "up"
+      }
+    },
+    {
+      "addresses": [
+        {
+          "addr": "2001:db8::1",
+          "addrtype": "ipv6",
+          "vendor": null
+        }
+      ],
+      "host_scripts": [],
+      "hostnames": [
+        {
+          "name": "v6-edge.example.test",
+          "type": "PTR"
+        }
+      ],
+      "ports": [
+        {
+          "cpe": [
+            "cpe:/a:caddyserver:caddy"
+          ],
+          "portid": 443,
+          "protocol": "tcp",
+          "reason": "syn-ack",
+          "scripts": [
+            {
+              "id": "http-title",
+              "output": "Edge — Ready",
+              "sha256": "f9ca33269c82ead6baa334a66ee905585898c770702a84ccf93d1cfd0fe1246c"
+            }
+          ],
+          "service": {
+            "conf": 10,
+            "extrainfo": null,
+            "method": "probed",
+            "name": "http",
+            "product": "Caddy httpd",
+            "tunnel": "ssl",
+            "version": null
+          },
+          "state": "open"
+        }
+      ],
+      "status": {
+        "reason": "echo-reply",
+        "state": "up"
+      }
+    }
+  ],
+  "run_metadata": {
+    "args": "nmap -sV -sC -oX nmap_7_99_3.xml 203.0.113.2 203.0.113.10 2001:db8::1",
+    "elapsed_seconds": 15.01,
+    "exit": "success",
+    "finished_str": "Fri Oct 23 00:00:15 2026",
+    "finished_time": 1792713615,
+    "hosts_down": 0,
+    "hosts_total": 3,
+    "hosts_up": 3,
+    "start": 1792713600,
+    "start_str": "Fri Oct 23 00:00:00 2026",
+    "summary": "Nmap done at Fri Oct 23 00:00:15 2026; 3 IP addresses (3 hosts up) scanned in 15.01 seconds"
+  },
+  "scan_metadata": {
+    "nmap_version": "7.993",
+    "profile_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "scanner": "nmap",
+    "xml_output_version": "1.05"
+  },
+  "schema_version": "1"
+}

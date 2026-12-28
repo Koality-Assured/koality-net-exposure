@@ -1,0 +1,398 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://koality-assured.github.io/koality-net-exposure/schemas/inventory-v1.schema.json",
+  "title": "Koality Net Exposure Inventory v1",
+  "description": "Stable deterministic JSON inventory schema for parsed nmap -oX XML output. Timestamps and volatile invocation metadata are separated into run_metadata so scan_metadata and hosts remain deterministic across identical captures.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "scan_metadata",
+    "hosts"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1"
+    },
+    "scan_metadata": {
+      "$ref": "#/$defs/scan_metadata"
+    },
+    "run_metadata": {
+      "$ref": "#/$defs/run_metadata"
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/host"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "scan_metadata": {
+      "type": "object",
+      "required": [
+        "scanner",
+        "nmap_version",
+        "xml_output_version",
+        "profile_hash"
+      ],
+      "properties": {
+        "scanner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nmap_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "xml_output_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "profile_hash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256_hex"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "run_metadata": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "start_str": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished_time": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "finished_str": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "elapsed_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hosts_up": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "hosts_down": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "hosts_total": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "address": {
+      "type": "object",
+      "required": [
+        "addr",
+        "addrtype",
+        "vendor"
+      ],
+      "properties": {
+        "addr": {
+          "type": "string",
+          "minLength": 1
+        },
+        "addrtype": {
+          "type": "string",
+          "minLength": 1
+        },
+        "vendor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "hostname": {
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "host_status": {
+      "type": "object",
+      "required": [
+        "state",
+        "reason"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "service": {
+      "type": "object",
+      "required": [
+        "name",
+        "product",
+        "version",
+        "extrainfo",
+        "method",
+        "conf"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "product": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extrainfo": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "conf": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 10
+        },
+        "tunnel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ostype": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "script": {
+      "type": "object",
+      "required": [
+        "id",
+        "output",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "output": {
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256_hex"
+        }
+      },
+      "additionalProperties": false
+    },
+    "port": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "portid",
+        "state",
+        "reason",
+        "service",
+        "cpe",
+        "scripts"
+      ],
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "minLength": 1
+        },
+        "portid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/service"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cpe": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "scripts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/script"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "host": {
+      "type": "object",
+      "required": [
+        "addresses",
+        "hostnames",
+        "status",
+        "ports",
+        "host_scripts"
+      ],
+      "properties": {
+        "addresses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/address"
+          }
+        },
+        "hostnames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hostname"
+          }
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/host_status"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/port"
+          }
+        },
+        "host_scripts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/script"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
