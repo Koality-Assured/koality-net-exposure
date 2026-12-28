@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
@@ -13,6 +14,7 @@ from jsonschema import Draft202012Validator
 from net_exposure.errors import NmapParseError
 
 _REPO_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"
+_STRICT_SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 
 def _load_schema_file(filename: str) -> dict[str, Any]:
@@ -48,6 +50,39 @@ def _inventory_validator() -> Draft202012Validator:
     return Draft202012Validator(load_inventory_schema())
 
 
+def _validate_strict_sha256_fields(inventory: dict[str, Any]) -> None:
+    """Enforce strict \\A[0-9a-f]{64}\\Z (no trailing newline) beyond ECMA-262 `$`."""
+    profile_hash = inventory.get("scan_metadata", {}).get("profile_hash")
+    if (
+        isinstance(profile_hash, str)
+        and _STRICT_SHA256_RE.fullmatch(profile_hash) is None
+    ):
+        raise NmapParseError(
+            "Inventory failed schema v1 validation at scan_metadata.profile_hash: "
+            "must be a 64-character lowercase hex SHA-256 digest without trailing whitespace."
+        )
+
+    for h_idx, host in enumerate(inventory.get("hosts", [])):
+        for s_idx, script in enumerate(host.get("host_scripts", [])):
+            digest = script.get("sha256")
+            if isinstance(digest, str) and _STRICT_SHA256_RE.fullmatch(digest) is None:
+                raise NmapParseError(
+                    f"Inventory failed schema v1 validation at hosts.{h_idx}.host_scripts.{s_idx}.sha256: "
+                    "must be a 64-character lowercase hex SHA-256 digest without trailing whitespace."
+                )
+        for p_idx, port in enumerate(host.get("ports", [])):
+            for s_idx, script in enumerate(port.get("scripts", [])):
+                digest = script.get("sha256")
+                if (
+                    isinstance(digest, str)
+                    and _STRICT_SHA256_RE.fullmatch(digest) is None
+                ):
+                    raise NmapParseError(
+                        f"Inventory failed schema v1 validation at hosts.{h_idx}.ports.{p_idx}.scripts.{s_idx}.sha256: "
+                        "must be a 64-character lowercase hex SHA-256 digest without trailing whitespace."
+                    )
+
+
 def validate_inventory(inventory: dict[str, Any]) -> None:
     """Validate an inventory mapping against inventory-v1.schema.json.
 
@@ -64,3 +99,4 @@ def validate_inventory(inventory: dict[str, Any]) -> None:
         raise NmapParseError(
             f"Inventory failed schema v1 validation at {location}: {first.message}"
         )
+    _validate_strict_sha256_fields(inventory)

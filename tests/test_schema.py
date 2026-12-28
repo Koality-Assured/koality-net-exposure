@@ -51,6 +51,32 @@ def test_inventory_schema_rejects_invalid_documents() -> None:
     with pytest.raises(NmapParseError):
         validate_inventory(bad_hash)
 
+    # Trailing newline on profile_hash must be rejected strictly (\A...\Z)
+    bad_hash_nl = copy.deepcopy(valid)
+    bad_hash_nl["scan_metadata"]["profile_hash"] = "0" * 64 + "\n"
+    with pytest.raises(NmapParseError):
+        validate_inventory(bad_hash_nl)
+
+    # Trailing newline on script sha256 must be rejected strictly (\A...\Z)
+    bad_script_sha = copy.deepcopy(valid)
+    bad_script_sha["hosts"] = [
+        {
+            "addresses": [{"addr": "192.0.2.1", "addrtype": "ipv4", "vendor": None}],
+            "hostnames": [],
+            "status": None,
+            "ports": [],
+            "host_scripts": [{"id": "s", "output": "x", "sha256": "a" * 64 + "\n"}],
+        }
+    ]
+    with pytest.raises(NmapParseError):
+        validate_inventory(bad_script_sha)
+
+    # Negative elapsed_seconds must be rejected
+    bad_elapsed = copy.deepcopy(valid)
+    bad_elapsed["run_metadata"] = {"elapsed_seconds": -0.1}
+    with pytest.raises(NmapParseError):
+        validate_inventory(bad_elapsed)
+
     # Wrong schema_version
     bad_ver = copy.deepcopy(valid)
     bad_ver["schema_version"] = "2"

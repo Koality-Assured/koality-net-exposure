@@ -103,7 +103,8 @@
           "type": [
             "number",
             "null"
-          ]
+          ],
+          "minimum": 0
         },
         "summary": {
           "type": [

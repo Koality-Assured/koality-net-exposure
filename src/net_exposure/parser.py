@@ -12,29 +12,49 @@ from typing import Any
 from xml.etree.ElementTree import Element, ParseError
 
 import defusedxml.ElementTree as DefusedET
-from defusedxml.common import DefusedXmlException
+from defusedxml.common import DefusedXmlException, DTDForbidden
 
 from net_exposure.errors import NmapParseError, UsageError
 from net_exposure.schema import validate_inventory
 
 SCHEMA_VERSION = "1"
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-# Real nmap -oX output contains a bare `<!DOCTYPE nmaprun>` declaration with no
-# internal subset or external identifier. Guard against DTD subsets and external
-# references while permitting the bare header.
-_INTERNAL_SUBSET_RE = re.compile(rb"<!DOCTYPE\b[^>]*\[", re.IGNORECASE | re.DOTALL)
-_EXTERNAL_DTD_RE = re.compile(
-    rb"<!DOCTYPE\b[^>]*\b(?:SYSTEM|PUBLIC)\b", re.IGNORECASE | re.DOTALL
-)
-_ENTITY_DECL_RE = re.compile(rb"<!ENTITY\b", re.IGNORECASE)
+_SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+_ASCII_DIGITS_RE = re.compile(r"\A[0-9]+\Z")
+
+
+class _NmapXMLParser(DefusedET.DefusedXMLParser):
+    """Defused XML parser allowing only a bare `<!DOCTYPE nmaprun>` declaration."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            forbid_dtd=True,
+            forbid_entities=True,
+            forbid_external=True,
+        )
+
+    def defused_start_doctype_decl(
+        self,
+        name: str,
+        sysid: str | None,
+        pubid: str | None,
+        has_internal_subset: int,
+    ) -> None:
+        if (
+            name == "nmaprun"
+            and sysid is None
+            and pubid is None
+            and not has_internal_subset
+        ):
+            return
+        raise DTDForbidden(name, sysid, pubid)
 
 
 def normalize_profile_hash(profile_hash: str | None) -> str | None:
     """Validate and normalize an optional SHA-256 hex profile hash."""
     if profile_hash is None:
         return None
-    normalized = profile_hash.strip().lower()
-    if not _SHA256_RE.match(normalized):
+    normalized = profile_hash.lower()
+    if _SHA256_RE.fullmatch(normalized) is None:
         raise UsageError(
             "Invalid --profile-hash: expected a 64-character hexadecimal SHA-256 digest."
         )
@@ -50,10 +70,9 @@ def _optional_str(value: str | None) -> str | None:
 def _parse_optional_int(value: str | None, field_name: str) -> int | None:
     if value is None or value == "":
         return None
-    try:
-        return int(value, 10)
-    except ValueError as exc:
-        raise NmapParseError(f"Invalid integer for {field_name}: {value!r}") from exc
+    if _ASCII_DIGITS_RE.fullmatch(value) is None:
+        raise NmapParseError(f"Invalid integer for {field_name}: {value!r}")
+    return int(value, 10)
 
 
 def _parse_optional_float(value: str | None, field_name: str) -> float | None:
@@ -250,7 +269,13 @@ def _parse_host(host_elem: Element) -> dict[str, Any]:
     if ports_container is not None:
         for port_elem in ports_container.findall("port"):
             ports.append(_parse_port(port_elem))
-    ports.sort(key=lambda p: (p["protocol"], p["portid"]))
+    ports.sort(
+        key=lambda p: (
+            p["protocol"],
+            p["portid"],
+            json.dumps(p, sort_keys=True, separators=(",", ":")),
+        )
+    )
 
     host_scripts: list[dict[str, str]] = []
     hostscript_container = host_elem.find("hostscript")
@@ -289,9 +314,14 @@ def _parse_run_metadata(root: Element) -> dict[str, Any]:
                 finished.attrib.get("time"), "runstats.finished.time"
             )
             run_meta["finished_str"] = _optional_str(finished.attrib.get("timestr"))
-            run_meta["elapsed_seconds"] = _parse_optional_float(
+            elapsed = _parse_optional_float(
                 finished.attrib.get("elapsed"), "runstats.finished.elapsed"
             )
+            if elapsed is not None and elapsed < 0:
+                raise NmapParseError(
+                    f"Negative value for runstats.finished.elapsed: {elapsed}"
+                )
+            run_meta["elapsed_seconds"] = elapsed
             run_meta["summary"] = _optional_str(finished.attrib.get("summary"))
             run_meta["exit"] = _optional_str(finished.attrib.get("exit"))
 
@@ -318,23 +348,10 @@ def _safe_parse_xml(xml_bytes: bytes) -> Element:
     if not xml_bytes or not xml_bytes.strip():
         raise NmapParseError("Empty XML input.")
 
-    # Check for dangerous DTD constructs before invoking Expat.
-    if (
-        _ENTITY_DECL_RE.search(xml_bytes)
-        or _INTERNAL_SUBSET_RE.search(xml_bytes)
-        or _EXTERNAL_DTD_RE.search(xml_bytes)
-    ):
-        raise NmapParseError(
-            "Unsafe XML rejected: DTD internal subsets, external DTDs, and entity declarations are forbidden."
-        )
-
+    parser = _NmapXMLParser()
     try:
-        return DefusedET.fromstring(
-            xml_bytes,
-            forbid_dtd=False,
-            forbid_entities=True,
-            forbid_external=True,
-        )
+        parser.feed(xml_bytes)
+        return parser.close()
     except DefusedXmlException as exc:
         raise NmapParseError(f"Unsafe XML rejected: {exc}") from exc
     except (ParseError, ValueError, UnicodeDecodeError) as exc:

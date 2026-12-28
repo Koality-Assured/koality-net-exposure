@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import random
 import xml.etree.ElementTree as ET
@@ -200,10 +201,102 @@ def test_rejects_xxe_and_billion_laughs() -> None:
         b"""<?xml version="1.0"?>
         <!DOCTYPE nmaprun [<!ELEMENT nmaprun ANY>]>
         <nmaprun version="7.92" xmloutputversion="1.05"/>""",
+        # Bare DOCTYPE with non-nmaprun root name
+        b"""<?xml version="1.0"?>
+        <!DOCTYPE other>
+        <nmaprun version="7.92" xmloutputversion="1.05"/>""",
     ]
     for payload in payloads:
         with pytest.raises(NmapParseError, match="Unsafe XML rejected"):
             parse_nmap_xml(payload)
+
+
+@pytest.mark.parametrize(
+    ("bom", "encoding"),
+    [
+        (b"", "utf-16"),
+        (codecs.BOM_UTF16_LE, "utf-16-le"),
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+    ],
+)
+def test_rejects_utf16_dtd_attacks(bom: bytes, encoding: str) -> None:
+    attack_docs = [
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<!DOCTYPE nmaprun [<!ATTLIST nmaprun foo CDATA "bar">]>'
+        '<nmaprun version="7.92" xmloutputversion="1.05"/>',
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<!DOCTYPE nmaprun SYSTEM "http://example.invalid/evil.dtd">'
+        '<nmaprun version="7.92" xmloutputversion="1.05"/>',
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<!DOCTYPE nmaprun PUBLIC "-//Evil//DTD//EN" "http://example.invalid/evil.dtd">'
+        '<nmaprun version="7.92" xmloutputversion="1.05"/>',
+    ]
+    for doc in attack_docs:
+        payload = bom + doc.encode(encoding)
+        with pytest.raises(NmapParseError, match="Unsafe XML rejected"):
+            parse_nmap_xml(payload)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_rejects_utf16_nobom_declared_multibyte(encoding: str) -> None:
+    enc_label = encoding.upper()
+    doc = (
+        f'<?xml version="1.0" encoding="{enc_label}"?>'
+        '<!DOCTYPE nmaprun [<!ATTLIST nmaprun foo CDATA "bar">]>'
+        '<nmaprun version="7.92" xmloutputversion="1.05"/>'
+    )
+    with pytest.raises(NmapParseError):
+        parse_nmap_xml(doc.encode(encoding))
+
+
+def test_allows_comment_and_cdata_containing_entity_text() -> None:
+    xml_data = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE nmaprun>
+    <!-- Harmless comment mentioning <!ENTITY foo "bar"> and <!DOCTYPE x [ -->
+    <nmaprun scanner="nmap" version="7.993" xmloutputversion="1.05">
+      <host>
+        <address addr="192.0.2.5" addrtype="ipv4"/>
+        <ports>
+          <port protocol="tcp" portid="80">
+            <state state="open"/>
+            <service name="http" method="table" conf="3"/>
+            <script id="banner" output="ok"><![CDATA[<!ENTITY note "literal">]]></script>
+          </port>
+        </ports>
+      </host>
+    </nmaprun>
+    """
+    inv = parse_nmap_xml(xml_data)
+    assert inv["hosts"][0]["addresses"][0]["addr"] == "192.0.2.5"
+    assert inv["hosts"][0]["ports"][0]["scripts"][0]["id"] == "banner"
+
+
+def test_duplicate_ports_canonical_tie_break_is_order_independent() -> None:
+    xml_a = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <nmaprun scanner="nmap" version="7.993" xmloutputversion="1.05">
+      <host>
+        <address addr="192.0.2.1" addrtype="ipv4"/>
+        <ports>
+          <port protocol="tcp" portid="443"><state state="open" reason="syn-ack"/></port>
+          <port protocol="tcp" portid="443"><state state="filtered" reason="no-response"/></port>
+        </ports>
+      </host>
+    </nmaprun>
+    """
+    xml_b = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <nmaprun scanner="nmap" version="7.993" xmloutputversion="1.05">
+      <host>
+        <address addr="192.0.2.1" addrtype="ipv4"/>
+        <ports>
+          <port protocol="tcp" portid="443"><state state="filtered" reason="no-response"/></port>
+          <port protocol="tcp" portid="443"><state state="open" reason="syn-ack"/></port>
+        </ports>
+      </host>
+    </nmaprun>
+    """
+    assert serialize_inventory(parse_nmap_xml(xml_a)) == serialize_inventory(
+        parse_nmap_xml(xml_b)
+    )
 
 
 def test_rejects_malformed_and_invalid_inputs() -> None:
@@ -221,6 +314,21 @@ def test_rejects_malformed_and_invalid_inputs() -> None:
             </nmaprun>""",
         b"""<nmaprun version="7.92" xmloutputversion="1.05">
               <host><address addr="192.0.2.1" addrtype="ipv4"/><ports>
+                <port protocol="tcp" portid="1_0"><state state="open"/></port>
+              </ports></host>
+            </nmaprun>""",
+        b"""<nmaprun version="7.92" xmloutputversion="1.05">
+              <host><address addr="192.0.2.1" addrtype="ipv4"/><ports>
+                <port protocol="tcp" portid="+80"><state state="open"/></port>
+              </ports></host>
+            </nmaprun>""",
+        b"""<nmaprun version="7.92" xmloutputversion="1.05">
+              <host><address addr="192.0.2.1" addrtype="ipv4"/><ports>
+                <port protocol="tcp" portid=" 80 "><state state="open"/></port>
+              </ports></host>
+            </nmaprun>""",
+        b"""<nmaprun version="7.92" xmloutputversion="1.05">
+              <host><address addr="192.0.2.1" addrtype="ipv4"/><ports>
                 <port protocol="tcp" portid="80"><state state="open"/>
                   <service name="http" conf="11"/>
                 </port>
@@ -228,6 +336,9 @@ def test_rejects_malformed_and_invalid_inputs() -> None:
             </nmaprun>""",
         b"""<nmaprun version="7.92" xmloutputversion="1.05">
               <runstats><finished elapsed="NaN"/></runstats>
+            </nmaprun>""",
+        b"""<nmaprun version="7.92" xmloutputversion="1.05">
+              <runstats><finished elapsed="-1.5"/></runstats>
             </nmaprun>""",
     ]
     for bad in bad_inputs:
@@ -237,5 +348,6 @@ def test_rejects_malformed_and_invalid_inputs() -> None:
 
 def test_rejects_invalid_profile_hash() -> None:
     xml_path = FIXTURES_DIR / "nmap_7_80.xml"
-    with pytest.raises(UsageError, match="profile-hash"):
-        parse_nmap_xml_file(xml_path, profile_hash="not-a-hex-hash")
+    for bad in ("not-a-hex-hash", "0" * 64 + "\n", " " + "0" * 64, "0" * 64 + " "):
+        with pytest.raises(UsageError, match="profile-hash"):
+            parse_nmap_xml_file(xml_path, profile_hash=bad)
