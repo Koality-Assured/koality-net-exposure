@@ -72,7 +72,10 @@ def _parse_optional_int(value: str | None, field_name: str) -> int | None:
         return None
     if _ASCII_DIGITS_RE.fullmatch(value) is None:
         raise NmapParseError(f"Invalid integer for {field_name}: {value!r}")
-    return int(value, 10)
+    try:
+        return int(value, 10)
+    except ValueError as exc:
+        raise NmapParseError(f"Invalid integer for {field_name}: {value!r}") from exc
 
 
 def _parse_optional_float(value: str | None, field_name: str) -> float | None:
@@ -321,6 +324,8 @@ def _parse_run_metadata(root: Element) -> dict[str, Any]:
                 raise NmapParseError(
                     f"Negative value for runstats.finished.elapsed: {elapsed}"
                 )
+            if elapsed == 0.0:
+                elapsed = 0.0
             run_meta["elapsed_seconds"] = elapsed
             run_meta["summary"] = _optional_str(finished.attrib.get("summary"))
             run_meta["exit"] = _optional_str(finished.attrib.get("exit"))

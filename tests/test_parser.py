@@ -340,10 +340,23 @@ def test_rejects_malformed_and_invalid_inputs() -> None:
         b"""<nmaprun version="7.92" xmloutputversion="1.05">
               <runstats><finished elapsed="-1.5"/></runstats>
             </nmaprun>""",
+        (
+            b'<nmaprun version="7.92" xmloutputversion="1.05" start="'
+            + b"1" * 5000
+            + b'"/>'
+        ),
     ]
     for bad in bad_inputs:
         with pytest.raises(NmapParseError):
             parse_nmap_xml(bad)
+
+
+def test_negative_zero_elapsed_normalized_to_positive_zero() -> None:
+    xml_data = b"""<nmaprun version="7.92" xmloutputversion="1.05">
+      <runstats><finished elapsed="-0.0"/></runstats>
+    </nmaprun>"""
+    inv = parse_nmap_xml(xml_data)
+    assert b'"elapsed_seconds": 0.0' in serialize_inventory(inv)
 
 
 def test_rejects_invalid_profile_hash() -> None:

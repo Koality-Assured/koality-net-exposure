@@ -101,3 +101,13 @@ def test_cli_exit_code_3_on_malformed_and_xxe_xml(tmp_path: Path) -> None:
     res_xxe = _run_cli(["parse", str(xxe)])
     assert res_xxe.returncode == 3
     assert b"Unsafe XML" in res_xxe.stderr
+
+    huge_int = tmp_path / "huge_int.xml"
+    huge_int.write_bytes(
+        b'<nmaprun version="7.92" xmloutputversion="1.05" start="'
+        + b"1" * 5000
+        + b'"/>'
+    )
+    res_huge = _run_cli(["parse", str(huge_int)])
+    assert res_huge.returncode == 3
+    assert b"Invalid integer" in res_huge.stderr
