@@ -19,3 +19,9 @@ class ScanExecutionError(Exception):
     """Live scan execution failure or missing nmap binary (exit code 3)."""
 
     exit_code = 3
+
+
+class BaselineIntegrityError(Exception):
+    """Baseline store corruption, tampering, or hash-chain verification failure (exit code 3)."""
+
+    exit_code = 3
