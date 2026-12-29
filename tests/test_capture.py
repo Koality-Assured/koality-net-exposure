@@ -759,3 +759,90 @@ def test_symlink_and_reparse_point_paths_rejected(tmp_path: Path) -> None:
                 targets=["203.0.113.10"],
                 fixture_xml_path=fixture,
             )
+
+
+def test_ancestor_junction_or_symlink_rejected_all_paths(tmp_path: Path) -> None:
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    secret_xml = real_dir / "secret.xml"
+    secret_xml.write_bytes((FIXTURES_DIR / "nmap_7_80.xml").read_bytes())
+    allowlist = _write_allowlist(real_dir, filename="al.json")
+    normal_allowlist = _write_allowlist(tmp_path, filename="normal_al.json")
+
+    junc = tmp_path / "junc"
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junc), str(real_dir)],
+            shell=False,
+            check=True,
+            capture_output=True,
+        )
+    else:
+        os.symlink(real_dir, junc)
+
+    try:
+        # 1. --out-dir junc/sub
+        res_out_dir = _run_cli(
+            [
+                "capture",
+                "--target",
+                "203.0.113.10",
+                "--allowlist",
+                str(normal_allowlist),
+                "--fixture-xml",
+                str(FIXTURES_DIR / "nmap_7_80.xml"),
+                "--out-dir",
+                str(junc / "sub"),
+            ]
+        )
+        assert res_out_dir.returncode == 2
+        assert b"Refusing " in res_out_dir.stderr
+        assert not (real_dir / "sub").exists()
+
+        # 2. --fixture-xml junc/secret.xml
+        res_fixture = _run_cli(
+            [
+                "capture",
+                "--target",
+                "203.0.113.10",
+                "--fixture-xml",
+                str(junc / "secret.xml"),
+            ]
+        )
+        assert res_fixture.returncode == 2
+        assert b"Refusing " in res_fixture.stderr
+
+        # 3. --allowlist junc/al.json
+        res_allowlist = _run_cli(
+            [
+                "capture",
+                "--target",
+                "203.0.113.10",
+                "--allowlist",
+                str(junc / allowlist.name),
+                "--dry-run",
+            ]
+        )
+        assert res_allowlist.returncode == 2
+        assert b"Refusing " in res_allowlist.stderr
+
+        # 4. --out junc/out.json
+        res_out = _run_cli(
+            [
+                "capture",
+                "--target",
+                "203.0.113.10",
+                "--dry-run",
+                "--out",
+                str(junc / "out.json"),
+            ]
+        )
+        assert res_out.returncode == 2
+        assert b"Refusing " in res_out.stderr
+        assert not (real_dir / "out.json").exists()
+    finally:
+        if os.name == "nt":
+            if junc.exists():
+                os.rmdir(junc)
+        elif junc.is_symlink():
+            junc.unlink()

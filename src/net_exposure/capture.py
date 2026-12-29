@@ -243,8 +243,8 @@ def _reject_surrogates_in_json(obj: Any) -> None:
             stack.extend(current)
 
 
-def _reject_reparse_or_symlink(path: Path, *, label: str) -> None:
-    """Reject symlinks, NTFS junctions, and reparse points."""
+def _check_single_reparse_or_symlink(path: Path, *, label: str) -> None:
+    """Reject a single path component if it is a symlink, junction, or reparse point."""
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -264,6 +264,18 @@ def _reject_reparse_or_symlink(path: Path, *, label: str) -> None:
                 raise UsageError(f"Refusing junction for {label} path: {path}")
         except OSError as exc:
             raise UsageError(f"Failed to inspect {label} path {path}: {exc}") from exc
+
+
+def _reject_reparse_or_symlink(path: Path, *, label: str) -> None:
+    """Reject symlinks, NTFS junctions, and reparse points on any path component."""
+    base = path if path.is_absolute() else Path.cwd() / path
+    parts = base.parts
+    if not parts:
+        return
+    current = Path(parts[0])
+    for part in parts[1:]:
+        current = current / part
+        _check_single_reparse_or_symlink(current, label=label)
 
 
 def _validate_allowlist_text_field(value: Any, field_name: str) -> str:
