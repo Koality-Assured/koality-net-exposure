@@ -13,3 +13,9 @@ class NmapParseError(Exception):
     """Malformed, unsafe, or non-conforming nmap XML error (exit code 3)."""
 
     exit_code = 3
+
+
+class ScanExecutionError(Exception):
+    """Live scan execution failure or missing nmap binary (exit code 3)."""
+
+    exit_code = 3
