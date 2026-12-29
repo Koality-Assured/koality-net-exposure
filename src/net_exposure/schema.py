@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 
 from net_exposure.errors import NmapParseError
 
 _REPO_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"
 _STRICT_SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+_STRICT_RFC3339_UTC_RE = re.compile(
+    r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\Z"
+)
+_STRICT_EXT_KEY_RE = re.compile(r"\Aext_[a-z0-9]+_[a-z0-9_]+\Z")
 
 
 def _load_schema_file(filename: str) -> dict[str, Any]:
@@ -48,6 +53,50 @@ def load_findings_envelope_schema() -> dict[str, Any]:
 @lru_cache(maxsize=1)
 def _inventory_validator() -> Draft202012Validator:
     return Draft202012Validator(load_inventory_schema())
+
+
+def normalize_rfc3339_utc(value: str) -> str:
+    """Parse an RFC 3339 timestamp with timezone and return canonical UTC ending in 'Z'."""
+    if not isinstance(value, str):
+        raise ValueError("Timestamp must be a string")
+    if value != value.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError(
+            f"Timestamp must not contain surrounding whitespace or control characters: {value!r}"
+        )
+    if not value or ("T" not in value and "t" not in value):
+        raise ValueError(f"Invalid RFC 3339 timestamp: {value!r}")
+
+    iso_candidate = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+    parsed = datetime.fromisoformat(iso_candidate)
+    if parsed.tzinfo is None:
+        raise ValueError(f"Timestamp must include a timezone designator: {value!r}")
+
+    utc_dt = parsed.astimezone(timezone.utc)
+    if utc_dt.microsecond:
+        frac = f"{utc_dt.microsecond:06d}".rstrip("0")
+        return utc_dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{frac}Z"
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _build_format_checker() -> FormatChecker:
+    checker = FormatChecker()
+
+    @checker.checks("date-time", ValueError)
+    def _check_datetime(value: object) -> bool:
+        if not isinstance(value, str):
+            return True
+        normalize_rfc3339_utc(value)
+        return True
+
+    return checker
+
+
+@lru_cache(maxsize=1)
+def _findings_envelope_validator() -> Draft202012Validator:
+    return Draft202012Validator(
+        load_findings_envelope_schema(),
+        format_checker=_build_format_checker(),
+    )
 
 
 def _validate_strict_sha256_fields(inventory: dict[str, Any]) -> None:
@@ -100,3 +149,87 @@ def validate_inventory(inventory: dict[str, Any]) -> None:
             f"Inventory failed schema v1 validation at {location}: {first.message}"
         )
     _validate_strict_sha256_fields(inventory)
+
+
+def validate_findings_envelope(envelope: dict[str, Any]) -> None:
+    """Validate a findings envelope mapping against findings-envelope-v0.schema.json.
+
+    Enforces strict ``\\A...\\Z`` regex checks on hex digests, RFC 3339 UTC timestamps,
+    and ``ext_<tool>_*`` extension keys beyond ECMA-262 ``$`` semantics.
+
+    Raises:
+        NmapParseError: If validation fails.
+    """
+    errors = sorted(
+        _findings_envelope_validator().iter_errors(envelope),
+        key=lambda e: (list(e.absolute_path), e.message),
+    )
+    if errors:
+        first = errors[0]
+        location = ".".join(str(p) for p in first.absolute_path) or "<root>"
+        raise NmapParseError(
+            f"Findings envelope failed schema v0 validation at {location}: {first.message}"
+        )
+
+    if isinstance(envelope, dict):
+        for key in envelope:
+            if (
+                isinstance(key, str)
+                and key.startswith("ext_")
+                and _STRICT_EXT_KEY_RE.fullmatch(key) is None
+            ):
+                raise NmapParseError(
+                    f"Findings envelope failed schema v0 validation at {key!r}: "
+                    f"extension key must match {_STRICT_EXT_KEY_RE.pattern}."
+                )
+
+    for idx, finding in enumerate(envelope.get("findings", [])):
+        if not isinstance(finding, dict):
+            continue
+        for key in finding:
+            if (
+                isinstance(key, str)
+                and key.startswith("ext_")
+                and _STRICT_EXT_KEY_RE.fullmatch(key) is None
+            ):
+                raise NmapParseError(
+                    f"Findings envelope failed schema v0 validation at findings.{idx}.{key!r}: "
+                    f"extension key must match {_STRICT_EXT_KEY_RE.pattern}."
+                )
+        for hex_field in ("finding_id", "evidence_hash"):
+            hex_val = finding.get(hex_field)
+            if (
+                isinstance(hex_val, str)
+                and _STRICT_SHA256_RE.fullmatch(hex_val) is None
+            ):
+                raise NmapParseError(
+                    f"Findings envelope failed schema v0 validation at findings.{idx}.{hex_field}: "
+                    "must be a 64-character lowercase hex SHA-256 digest without trailing whitespace."
+                )
+        timestamps = finding.get("timestamps")
+        if isinstance(timestamps, dict):
+            for ts_field in ("scan_time", "ingested_at"):
+                ts_val = timestamps.get(ts_field)
+                if (
+                    isinstance(ts_val, str)
+                    and _STRICT_RFC3339_UTC_RE.fullmatch(ts_val) is None
+                ):
+                    raise NmapParseError(
+                        f"Findings envelope failed schema v0 validation at findings.{idx}.timestamps.{ts_field}: "
+                        "must be RFC 3339 UTC without trailing whitespace."
+                    )
+        loc = finding.get("location")
+        if isinstance(loc, dict):
+            start_line = loc.get("start_line")
+            end_line = loc.get("end_line")
+            if (
+                isinstance(start_line, int)
+                and not isinstance(start_line, bool)
+                and isinstance(end_line, int)
+                and not isinstance(end_line, bool)
+                and end_line < start_line
+            ):
+                raise NmapParseError(
+                    f"Findings envelope failed schema v0 validation at findings.{idx}.location.end_line: "
+                    f"end_line ({end_line}) must be >= start_line ({start_line})."
+                )
