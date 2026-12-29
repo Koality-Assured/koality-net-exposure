@@ -42,6 +42,7 @@ packages = ["src/net_exposure"]
 "schemas/inventory-v1.schema.json" = "net_exposure/schemas/inventory-v1.schema.json"
 "schemas/findings-envelope-v0.schema.json" = "net_exposure/schemas/findings-envelope-v0.schema.json"
 "schemas/profile-v1.schema.json" = "net_exposure/schemas/profile-v1.schema.json"
+"schemas/baseline-record-v1.schema.json" = "net_exposure/schemas/baseline-record-v1.schema.json"
 "profiles/tcp-discovery.json" = "net_exposure/profiles/tcp-discovery.json"
 "profiles/tcp-sv-basic.json" = "net_exposure/profiles/tcp-sv-basic.json"
 "profiles/tcp-sv-full.json" = "net_exposure/profiles/tcp-sv-full.json"

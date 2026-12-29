@@ -51,7 +51,7 @@ _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x
 
 def _has_control_chars(text: str) -> bool:
     return any(
-        ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or unicodedata.category(ch) == "Cf"
+        unicodedata.category(ch) in ("Cc", "Cf", "Cs") or ch in ("\u2028", "\u2029")
         for ch in text
     )
 
@@ -178,8 +178,23 @@ def _check_single_reparse_or_symlink(path: Path, *, label: str) -> None:
             raise UsageError(f"Failed to inspect {label} path {path}: {exc}") from exc
 
 
+def _walk_reparse_prefixes(base: Path, *, label: str) -> None:
+    parts = base.parts
+    if not parts:
+        return
+    current = Path(parts[0])
+    for part in parts[1:]:
+        current = current / part
+        _check_single_reparse_or_symlink(current, label=label)
+
+
 def _reject_reparse_or_symlink(path: Path, *, label: str) -> None:
-    """Reject symlinks, NTFS junctions, and reparse points on any path component."""
+    """Reject symlinks, NTFS junctions, and reparse points on any path component.
+
+    Walks both the raw (non-collapsed) path and its ``os.path.normpath``-collapsed
+    form so both ``junc_dir\\..\\outside`` and ``no_such_dir\\..\\junc_dir\\file``
+    are blocked on Windows and POSIX.
+    """
     if path.is_absolute():
         base = path
     elif path.drive and not path.root:
@@ -190,13 +205,10 @@ def _reject_reparse_or_symlink(path: Path, *, label: str) -> None:
         base = drive_cwd.joinpath(*rel_parts)
     else:
         base = Path.cwd().joinpath(*path.parts)
-    parts = base.parts
-    if not parts:
-        return
-    current = Path(parts[0])
-    for part in parts[1:]:
-        current = current / part
-        _check_single_reparse_or_symlink(current, label=label)
+    _walk_reparse_prefixes(base, label=label)
+    collapsed = Path(os.path.normpath(str(base)))
+    if collapsed != base:
+        _walk_reparse_prefixes(collapsed, label=label)
 
 
 def _sha256_canonical(obj: Any) -> str:
@@ -236,28 +248,39 @@ def _parse_strict_json_object_text(
     return data
 
 
-def _read_regular_file_bounded(path: Path, *, label: str, max_bytes: int) -> bytes:
+def _read_regular_file_bounded(
+    path: Path,
+    *,
+    label: str,
+    max_bytes: int,
+    require_single_link: bool = False,
+    error_cls: type[Exception] = UsageError,
+) -> bytes:
     """Open a regular file without following symlinks, verifying inode and size cap."""
     try:
         lstat_res = os.lstat(path)
     except FileNotFoundError as exc:
-        raise UsageError(f"{label.capitalize()} file not found: {path}") from exc
+        raise error_cls(f"{label.capitalize()} file not found: {path}") from exc
     except OSError as exc:
-        raise UsageError(f"Failed to inspect {label} file {path}: {exc}") from exc
+        raise error_cls(f"Failed to inspect {label} file {path}: {exc}") from exc
 
     if stat.S_ISLNK(lstat_res.st_mode):
-        raise UsageError(f"Refusing symlink for {label} path: {path}")
+        raise error_cls(f"Refusing symlink for {label} path: {path}")
     file_attrs = getattr(lstat_res, "st_file_attributes", 0)
     if isinstance(file_attrs, int) and (file_attrs & _FILE_ATTRIBUTE_REPARSE_POINT):
-        raise UsageError(f"Refusing reparse point/junction for {label} path: {path}")
+        raise error_cls(f"Refusing reparse point/junction for {label} path: {path}")
     if stat.S_ISDIR(lstat_res.st_mode):
-        raise UsageError(
+        raise error_cls(
             f"{label.capitalize()} path is a directory, expected a file: {path}"
         )
     if not stat.S_ISREG(lstat_res.st_mode):
-        raise UsageError(f"{label.capitalize()} path is not a regular file: {path}")
+        raise error_cls(f"{label.capitalize()} path is not a regular file: {path}")
+    if require_single_link and lstat_res.st_nlink != 1:
+        raise error_cls(
+            f"Refusing hardlinked file (st_nlink={lstat_res.st_nlink}) for {label} path: {path}"
+        )
     if lstat_res.st_size > max_bytes:
-        raise UsageError(
+        raise error_cls(
             f"{label.capitalize()} file exceeds maximum allowed size ({max_bytes} bytes): {path}"
         )
 
@@ -270,21 +293,25 @@ def _read_regular_file_bounded(path: Path, *, label: str, max_bytes: int) -> byt
     try:
         fd = os.open(path, open_flags)
     except OSError as exc:
-        raise UsageError(f"Failed to open {label} file {path}: {exc}") from exc
+        raise error_cls(f"Failed to open {label} file {path}: {exc}") from exc
 
     try:
         fstat_res = os.fstat(fd)
         if not stat.S_ISREG(fstat_res.st_mode):
-            raise UsageError(f"{label.capitalize()} path is not a regular file: {path}")
+            raise error_cls(f"{label.capitalize()} path is not a regular file: {path}")
         if (fstat_res.st_dev, fstat_res.st_ino) != (
             lstat_res.st_dev,
             lstat_res.st_ino,
         ):
-            raise UsageError(
+            raise error_cls(
                 f"{label.capitalize()} file changed while opening (possible TOCTOU swap): {path}"
             )
+        if require_single_link and fstat_res.st_nlink != 1:
+            raise error_cls(
+                f"Refusing hardlinked file (st_nlink={fstat_res.st_nlink}) for {label} path: {path}"
+            )
         if fstat_res.st_size > max_bytes:
-            raise UsageError(
+            raise error_cls(
                 f"{label.capitalize()} file exceeds maximum allowed size ({max_bytes} bytes): {path}"
             )
 
@@ -298,12 +325,12 @@ def _read_regular_file_bounded(path: Path, *, label: str, max_bytes: int) -> byt
             chunks.append(chunk)
             total += len(chunk)
             if total > max_bytes:
-                raise UsageError(
+                raise error_cls(
                     f"{label.capitalize()} file exceeds maximum allowed size ({max_bytes} bytes): {path}"
                 )
         return b"".join(chunks)
     except OSError as exc:
-        raise UsageError(f"Failed to read {label} file {path}: {exc}") from exc
+        raise error_cls(f"Failed to read {label} file {path}: {exc}") from exc
     finally:
         os.close(fd)
 

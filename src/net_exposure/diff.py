@@ -15,9 +15,14 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from net_exposure import __version__
-from net_exposure.capture import _reject_reparse_or_symlink, serialize_json_bytes
+from net_exposure.baseline import (
+    MAX_INVENTORY_FILE_BYTES,
+    load_baseline_inventory,
+    validate_path_input,
+)
+from net_exposure.capture import serialize_json_bytes
 from net_exposure.errors import NmapParseError, UsageError
-from net_exposure.parser import serialize_inventory
+from net_exposure.profiles import _parse_bounded_int, _read_regular_file_bounded
 from net_exposure.schema import (
     normalize_rfc3339_utc,
     validate_findings_envelope,
@@ -149,15 +154,27 @@ def _reject_surrogates(obj: Any) -> None:
 
 
 def _strict_load_inventory_json(raw_text: str, *, label: str) -> dict[str, Any]:
-    _check_json_depth(raw_text, max_depth=MAX_JSON_DEPTH)
+    if raw_text.startswith("\ufeff"):
+        raise NmapParseError(
+            f"{label.capitalize()} JSON must not start with a UTF-8 BOM."
+        )
     try:
+        _check_json_depth(raw_text, max_depth=MAX_JSON_DEPTH)
         data = json.loads(
             raw_text,
             object_pairs_hook=_reject_duplicate_keys,
             parse_constant=_reject_json_constant,
             parse_float=_parse_finite_float,
+            parse_int=lambda tok: _parse_bounded_int(tok, label=label),
         )
-    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
+    except (
+        json.JSONDecodeError,
+        RecursionError,
+        ValueError,
+        OverflowError,
+        TypeError,
+        UsageError,
+    ) as exc:
         raise NmapParseError(f"Malformed JSON in {label}: {exc}") from exc
 
     _reject_surrogates(data)
@@ -169,17 +186,13 @@ def _strict_load_inventory_json(raw_text: str, *, label: str) -> dict[str, Any]:
 
 def load_inventory_file(path: Path, *, label: str = "inventory") -> dict[str, Any]:
     """Load and validate an inventory-v1 JSON file, refusing reparse points."""
-    _reject_reparse_or_symlink(path, label=label)
-    if not path.exists():
-        raise UsageError(f"{label.capitalize()} file not found: {path}")
-    if path.is_dir():
-        raise UsageError(
-            f"{label.capitalize()} path is a directory, expected a file: {path}"
-        )
-    try:
-        raw_bytes = path.read_bytes()
-    except OSError as exc:
-        raise UsageError(f"Failed to read {label} file {path}: {exc}") from exc
+    checked = validate_path_input(path, label=label)
+    raw_bytes = _read_regular_file_bounded(
+        checked,
+        label=label,
+        max_bytes=MAX_INVENTORY_FILE_BYTES,
+        error_cls=UsageError,
+    )
     try:
         raw_text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -187,30 +200,6 @@ def load_inventory_file(path: Path, *, label: str = "inventory") -> dict[str, An
             f"{label.capitalize()} file is not valid UTF-8: {exc}"
         ) from exc
     return _strict_load_inventory_json(raw_text, label=label)
-
-
-def write_baseline_file(inventory_path: Path, out_path: Path) -> bytes:
-    """Validate an inventory JSON file and write a deterministic local baseline copy."""
-    _reject_reparse_or_symlink(out_path, label="baseline output")
-    if out_path.exists() and out_path.is_dir():
-        raise UsageError(
-            f"Baseline output path is a directory, expected a file: {out_path}"
-        )
-    inventory = load_inventory_file(inventory_path, label="inventory")
-    payload = serialize_inventory(inventory)
-    _reject_reparse_or_symlink(out_path, label="baseline output")
-    try:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(payload)
-    except OSError as exc:
-        raise UsageError(f"Failed to write baseline file {out_path}: {exc}") from exc
-    return payload
-
-
-def show_baseline_file(baseline_path: Path) -> bytes:
-    """Validate a local baseline JSON file and return canonical UTF-8 LF bytes."""
-    inventory = load_inventory_file(baseline_path, label="baseline")
-    return serialize_inventory(inventory)
 
 
 def _normalize_ip(addr: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -1003,15 +992,21 @@ def diff_inventories(
 
 
 def diff_inventory_files(
-    baseline_path: Path,
-    current_path: Path,
+    baseline_path: Path | str,
+    current_path: Path | str,
     *,
     allow_version_mismatch: bool = False,
     ingested_at: str | None = None,
+    baseline_seq: int | None = None,
+    baseline_hash: str | None = None,
 ) -> DiffResult:
-    """Load baseline and current inventory JSON files and compute offline drift."""
-    baseline = load_inventory_file(baseline_path, label="baseline")
-    current = load_inventory_file(current_path, label="current")
+    """Load baseline (store dir, record file, or inventory JSON) and current inventory and diff."""
+    baseline = load_baseline_inventory(
+        baseline_path,
+        seq=baseline_seq,
+        record_hash=baseline_hash,
+    )
+    current = load_inventory_file(Path(current_path), label="current")
     return diff_inventories(
         baseline,
         current,

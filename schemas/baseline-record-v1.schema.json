@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://koality-assured.github.io/koality-net-exposure/schemas/baseline-record-v1.schema.json",
+  "title": "Koality Net Exposure Baseline Record v1",
+  "description": "Immutable, content-addressed, hash-chained baseline store record binding a canonical inventory-v1 JSON blob to profile_hash, nmap_version, authorization_record_hash, monotonic sequence, and previous record hash.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "record_type",
+    "sequence",
+    "prev_record_hash",
+    "inventory_sha256",
+    "profile_hash",
+    "nmap_version",
+    "authorization_record_hash",
+    "record_hash"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1"
+    },
+    "record_type": {
+      "const": "baseline_record"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "prev_record_hash": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/sha256_hex"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "inventory_sha256": {
+      "$ref": "#/$defs/sha256_hex"
+    },
+    "profile_hash": {
+      "$ref": "#/$defs/sha256_hex"
+    },
+    "nmap_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "authorization_record_hash": {
+      "$ref": "#/$defs/sha256_hex"
+    },
+    "record_hash": {
+      "$ref": "#/$defs/sha256_hex"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

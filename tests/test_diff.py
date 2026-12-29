@@ -13,10 +13,10 @@ from typing import Any
 
 import pytest
 
+from net_exposure.baseline import append_baseline_record
 from net_exposure.diff import (
     EPOCH_SENTINEL,
     diff_inventories,
-    write_baseline_file,
 )
 from net_exposure.errors import NmapParseError, UsageError
 from net_exposure.schema import validate_findings_envelope
@@ -486,7 +486,8 @@ def test_end_to_end_demo_capture_baseline_rescan_diff_and_cp1252(
 ) -> None:
     base_dir = tmp_path / "base"
     rescan_dir = tmp_path / "rescan"
-    baseline_path = tmp_path / "baseline.json"
+    store_dir = tmp_path / "store"
+    auth_hash = "b" * 64
 
     cap1 = _run_cli(
         [
@@ -509,16 +510,25 @@ def test_end_to_end_demo_capture_baseline_rescan_diff_and_cp1252(
             "set",
             "--inventory",
             str(base_dir / "inventory.json"),
-            "--out",
-            str(baseline_path),
+            "--store",
+            str(store_dir),
+            "--auth-hash",
+            auth_hash,
         ]
     )
     assert bset.returncode == 0
+    assert b"\r\n" not in bset.stdout
 
-    bshow = _run_cli(["baseline", "show", "--baseline", str(baseline_path)])
+    bshow = _run_cli(["baseline", "show", "--store", str(store_dir)])
     assert bshow.returncode == 0
     assert b"\r\n" not in bshow.stdout
-    assert bshow.stdout == baseline_path.read_bytes()
+    assert bshow.stdout == bset.stdout
+
+    bshow_inv = _run_cli(
+        ["baseline", "show", "--store", str(store_dir), "--inventory-only"]
+    )
+    assert bshow_inv.returncode == 0
+    assert bshow_inv.stdout == (base_dir / "inventory.json").read_bytes()
 
     cap2 = _run_cli(
         [
@@ -535,12 +545,12 @@ def test_end_to_end_demo_capture_baseline_rescan_diff_and_cp1252(
     )
     assert cap2.returncode == 0
 
-    # Zero-drift self-diff
+    # Zero-drift self-diff against store directory
     same = _run_cli(
         [
             "diff",
             "--baseline",
-            str(baseline_path),
+            str(store_dir),
             "--current",
             str(base_dir / "inventory.json"),
         ],
@@ -555,7 +565,7 @@ def test_end_to_end_demo_capture_baseline_rescan_diff_and_cp1252(
         [
             "diff",
             "--baseline",
-            str(baseline_path),
+            str(store_dir),
             "--current",
             str(rescan_dir / "inventory.json"),
         ],
@@ -565,7 +575,7 @@ def test_end_to_end_demo_capture_baseline_rescan_diff_and_cp1252(
         [
             "diff",
             "--baseline",
-            str(baseline_path),
+            str(store_dir),
             "--current",
             str(rescan_dir / "inventory.json"),
         ],
@@ -651,17 +661,17 @@ def test_cli_diff_exit_codes_for_version_mismatch_and_malformed_input(
 def test_baseline_set_refuses_symlink_when_supported(tmp_path: Path) -> None:
     inv_file = tmp_path / "inv.json"
     inv_file.write_text(json.dumps(_make_inventory([])), encoding="utf-8")
-    target = tmp_path / "real.json"
-    link = tmp_path / "link.json"
-    target.write_text("{}", encoding="utf-8")
+    target = tmp_path / "real_store"
+    target.mkdir()
+    link = tmp_path / "link_store"
 
     try:
-        link.symlink_to(target)
+        link.symlink_to(target, target_is_directory=True)
     except OSError:
         pytest.skip("Symlink creation not permitted on this environment.")
 
     with pytest.raises(UsageError) as exc_info:
-        write_baseline_file(inv_file, link)
+        append_baseline_record(inv_file, link, auth_hash="c" * 64)
     assert "symlink" in str(exc_info.value).lower()
 
 

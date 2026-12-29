@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from datetime import datetime, timezone
 from functools import lru_cache
 from importlib import resources
@@ -12,7 +13,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator, FormatChecker
 
-from net_exposure.errors import NmapParseError
+from net_exposure.errors import BaselineIntegrityError, NmapParseError
 
 _REPO_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"
 _STRICT_SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -57,6 +58,12 @@ def load_profile_schema() -> dict[str, Any]:
 
 
 @lru_cache(maxsize=1)
+def load_baseline_record_schema() -> dict[str, Any]:
+    """Load the canonical append-only baseline record v1 JSON Schema."""
+    return _load_schema_file("baseline-record-v1.schema.json")
+
+
+@lru_cache(maxsize=1)
 def _inventory_validator() -> Draft202012Validator:
     return Draft202012Validator(load_inventory_schema())
 
@@ -64,6 +71,11 @@ def _inventory_validator() -> Draft202012Validator:
 @lru_cache(maxsize=1)
 def _profile_validator() -> Draft202012Validator:
     return Draft202012Validator(load_profile_schema())
+
+
+@lru_cache(maxsize=1)
+def _baseline_record_validator() -> Draft202012Validator:
+    return Draft202012Validator(load_baseline_record_schema())
 
 
 def normalize_rfc3339_utc(value: str) -> str:
@@ -244,3 +256,71 @@ def validate_findings_envelope(envelope: dict[str, Any]) -> None:
                     f"Findings envelope failed schema v0 validation at findings.{idx}.location.end_line: "
                     f"end_line ({end_line}) must be >= start_line ({start_line})."
                 )
+
+
+def validate_baseline_record(record: dict[str, Any]) -> None:
+    """Validate a baseline store record against baseline-record-v1.schema.json.
+
+    Enforces strict ``\\A[0-9a-f]{64}\\Z`` hash formats, sequence/prev_record_hash
+    genesis invariants, and rejects disallowed Unicode control/format/surrogate
+    and line-separator characters in ``nmap_version``.
+
+    Raises:
+        BaselineIntegrityError: If validation fails.
+    """
+    errors = sorted(
+        _baseline_record_validator().iter_errors(record),
+        key=lambda e: (list(e.absolute_path), e.message),
+    )
+    if errors:
+        first = errors[0]
+        location = ".".join(str(p) for p in first.absolute_path) or "<root>"
+        raise BaselineIntegrityError(
+            f"Baseline record failed schema v1 validation at {location}: {first.message}"
+        )
+
+    seq = record["sequence"]
+    if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+        raise BaselineIntegrityError(
+            f"Baseline record sequence must be a non-negative integer, got {seq!r}."
+        )
+
+    prev_hash = record["prev_record_hash"]
+    if seq == 0 and prev_hash is not None:
+        raise BaselineIntegrityError(
+            "Genesis baseline record (sequence=0) must have prev_record_hash=null."
+        )
+    if seq > 0 and prev_hash is None:
+        raise BaselineIntegrityError(
+            f"Non-genesis baseline record (sequence={seq}) must specify prev_record_hash."
+        )
+
+    for hash_field in (
+        "prev_record_hash",
+        "inventory_sha256",
+        "profile_hash",
+        "authorization_record_hash",
+        "record_hash",
+    ):
+        val = record[hash_field]
+        if val is None:
+            continue
+        if not isinstance(val, str) or _STRICT_SHA256_RE.fullmatch(val) is None:
+            raise BaselineIntegrityError(
+                f"Baseline record field '{hash_field}' must match \\A[0-9a-f]{{64}}\\Z."
+            )
+
+    nmap_version = record["nmap_version"]
+    if not isinstance(nmap_version, str):
+        raise BaselineIntegrityError("Baseline record 'nmap_version' must be a string.")
+    if any(
+        unicodedata.category(ch) in ("Cc", "Cf", "Cs") or ch in ("\u2028", "\u2029")
+        for ch in nmap_version
+    ):
+        raise BaselineIntegrityError(
+            "Baseline record 'nmap_version' contains disallowed control/format/surrogate characters."
+        )
+    if not nmap_version.strip() or nmap_version != nmap_version.strip():
+        raise BaselineIntegrityError(
+            "Baseline record 'nmap_version' must be non-empty without surrounding whitespace."
+        )
