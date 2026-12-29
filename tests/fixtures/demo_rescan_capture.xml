@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<!-- Synthetic rescan demo fixture for koality-net-exposure (RFC 5737 TEST-NET-3 only) -->
+<nmaprun scanner="nmap" args="nmap -Pn -sT -sV -oX demo_rescan_capture.xml 203.0.113.10" start="1792800000" startstr="Sat Oct 24 00:00:00 2026" version="7.993" xmloutputversion="1.05">
+<scaninfo type="connect" protocol="tcp" numservices="1000" services="1-1000"/>
+<host starttime="1792800001" endtime="1792800011">
+  <status state="up" reason="user-set" reason_ttl="0"/>
+  <address addr="203.0.113.10" addrtype="ipv4"/>
+  <hostnames>
+    <hostname name="edge-10.example.test" type="PTR"/>
+  </hostnames>
+  <ports>
+    <port protocol="tcp" portid="22">
+      <state state="open" reason="syn-ack" reason_ttl="64"/>
+      <service name="ssh" product="OpenSSH" version="9.9p1" extrainfo="protocol 2.0" method="probed" conf="10">
+        <cpe>cpe:/a:openbsd:openssh:9.9p1</cpe>
+      </service>
+    </port>
+    <port protocol="tcp" portid="80">
+      <state state="open" reason="syn-ack" reason_ttl="64"/>
+      <service name="http" product="nginx" version="1.26.1" method="probed" conf="10">
+        <cpe>cpe:/a:f5:nginx:1.26.1</cpe>
+      </service>
+      <script id="http-title" output="Edge Portal — Maintenance"/>
+      <script id="http-headers" output="Server: nginx/1.26.1&#10;X-Frame-Options: DENY"/>
+    </port>
+    <port protocol="tcp" portid="8080">
+      <state state="open" reason="syn-ack" reason_ttl="64"/>
+      <service name="http-proxy" product="Envoy" version="1.31.0" method="probed" conf="10"/>
+    </port>
+  </ports>
+</host>
+<runstats>
+  <finished time="1792800012" timestr="Sat Oct 24 00:00:12 2026" summary="Nmap done at Sat Oct 24 00:00:12 2026; 1 IP address (1 host up) scanned in 12.15 seconds" elapsed="12.15" exit="success"/>
+  <hosts up="1" down="0" total="1"/>
+</runstats>
+</nmaprun>

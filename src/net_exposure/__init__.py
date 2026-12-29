@@ -4,11 +4,13 @@ from __future__ import annotations
 
 __version__ = "0.1.0"
 
+from net_exposure.diff import diff_inventories, diff_inventory_files
 from net_exposure.errors import NmapParseError, ScanExecutionError, UsageError
 from net_exposure.parser import parse_nmap_xml, parse_nmap_xml_file, serialize_inventory
 from net_exposure.schema import (
     load_findings_envelope_schema,
     load_inventory_schema,
+    validate_findings_envelope,
     validate_inventory,
 )
 
@@ -17,10 +19,13 @@ __all__ = [
     "NmapParseError",
     "ScanExecutionError",
     "UsageError",
+    "diff_inventories",
+    "diff_inventory_files",
     "load_findings_envelope_schema",
     "load_inventory_schema",
     "parse_nmap_xml",
     "parse_nmap_xml_file",
     "serialize_inventory",
+    "validate_findings_envelope",
     "validate_inventory",
 ]

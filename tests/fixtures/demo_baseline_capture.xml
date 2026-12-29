@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<!-- Synthetic baseline demo fixture for koality-net-exposure (RFC 5737 TEST-NET-3 only) -->
+<nmaprun scanner="nmap" args="nmap -Pn -sT -sV -oX demo_baseline_capture.xml 203.0.113.10" start="1792713600" startstr="Fri Oct 23 00:00:00 2026" version="7.993" xmloutputversion="1.05">
+<scaninfo type="connect" protocol="tcp" numservices="1000" services="1-1000"/>
+<host starttime="1792713601" endtime="1792713608">
+  <status state="up" reason="user-set" reason_ttl="0"/>
+  <address addr="203.0.113.10" addrtype="ipv4"/>
+  <hostnames>
+    <hostname name="edge-10.example.test" type="PTR"/>
+  </hostnames>
+  <ports>
+    <port protocol="tcp" portid="22">
+      <state state="open" reason="syn-ack" reason_ttl="64"/>
+      <service name="ssh" product="OpenSSH" version="9.9p1" extrainfo="protocol 2.0" method="probed" conf="10">
+        <cpe>cpe:/a:openbsd:openssh:9.9p1</cpe>
+      </service>
+    </port>
+    <port protocol="tcp" portid="80">
+      <state state="open" reason="syn-ack" reason_ttl="64"/>
+      <service name="http" product="nginx" version="1.24.0" method="probed" conf="10">
+        <cpe>cpe:/a:f5:nginx:1.24.0</cpe>
+      </service>
+      <script id="http-title" output="Edge Portal — Ready"/>
+    </port>
+  </ports>
+</host>
+<runstats>
+  <finished time="1792713609" timestr="Fri Oct 23 00:00:09 2026" summary="Nmap done at Fri Oct 23 00:00:09 2026; 1 IP address (1 host up) scanned in 9.02 seconds" elapsed="9.02" exit="success"/>
+  <hosts up="1" down="0" total="1"/>
+</runstats>
+</nmaprun>

@@ -11,7 +11,13 @@ from net_exposure import __version__
 from net_exposure.capture import (
     BUILT_IN_PROFILES,
     DEFAULT_PROFILE_NAME,
+    _reject_reparse_or_symlink,
     run_capture,
+)
+from net_exposure.diff import (
+    diff_inventory_files,
+    show_baseline_file,
+    write_baseline_file,
 )
 from net_exposure.errors import NmapParseError, ScanExecutionError, UsageError
 from net_exposure.parser import (
@@ -102,6 +108,74 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Output file path, or '-' to write UTF-8 LF JSON to stdout.",
     )
 
+    baseline_cmd = subparsers.add_parser(
+        "baseline",
+        help="Minimal local deterministic baseline helper (set/show).",
+    )
+    baseline_subparsers = baseline_cmd.add_subparsers(
+        dest="baseline_command", required=True
+    )
+
+    baseline_set_cmd = baseline_subparsers.add_parser(
+        "set",
+        help="Validate an inventory JSON v1 file and write a deterministic local baseline.",
+    )
+    baseline_set_cmd.add_argument(
+        "--inventory",
+        required=True,
+        help="Path to validated inventory JSON v1 file.",
+    )
+    baseline_set_cmd.add_argument(
+        "--out",
+        required=True,
+        help="Destination baseline JSON file path.",
+    )
+
+    baseline_show_cmd = baseline_subparsers.add_parser(
+        "show",
+        help="Validate and emit a local baseline JSON file deterministically.",
+    )
+    baseline_show_cmd.add_argument(
+        "--baseline",
+        required=True,
+        help="Path to baseline JSON v1 file.",
+    )
+    baseline_show_cmd.add_argument(
+        "--out",
+        default="-",
+        help="Output file path, or '-' to write UTF-8 LF JSON to stdout (default: '-').",
+    )
+
+    diff_cmd = subparsers.add_parser(
+        "diff",
+        help="Offline drift diff comparing current inventory JSON v1 against a baseline.",
+    )
+    diff_cmd.add_argument(
+        "--baseline",
+        required=True,
+        help="Path to baseline inventory JSON v1 file.",
+    )
+    diff_cmd.add_argument(
+        "--current",
+        required=True,
+        help="Path to current inventory JSON v1 file.",
+    )
+    diff_cmd.add_argument(
+        "--out",
+        default="-",
+        help="Output file path, or '-' to write UTF-8 LF envelope JSON to stdout (default: '-').",
+    )
+    diff_cmd.add_argument(
+        "--ingested-at",
+        default=None,
+        help="Optional RFC 3339 timestamp for envelope timestamps.ingested_at (default: 1970-01-01T00:00:00Z).",
+    )
+    diff_cmd.add_argument(
+        "--allow-version-mismatch",
+        action="store_true",
+        help="Allow diffing inventories captured by different nmap_version values.",
+    )
+
     return parser
 
 
@@ -112,6 +186,9 @@ def _write_output(payload: bytes, out_target: str) -> None:
         return
 
     out_path = Path(out_target)
+    _reject_reparse_or_symlink(out_path, label="output file")
+    if out_path.exists() and out_path.is_dir():
+        raise UsageError(f"Output path is a directory, expected a file: {out_path}")
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(payload)
@@ -162,6 +239,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             if write_stdout:
                 _write_output(result.payload, "-")
             return 0
+
+        if args.command == "baseline":
+            if args.baseline_command == "set":
+                write_baseline_file(Path(args.inventory), Path(args.out))
+                return 0
+            if args.baseline_command == "show":
+                payload = show_baseline_file(Path(args.baseline))
+                _write_output(payload, args.out)
+                return 0
+            raise UsageError(f"Unknown baseline command: {args.baseline_command}")
+
+        if args.command == "diff":
+            result = diff_inventory_files(
+                Path(args.baseline),
+                Path(args.current),
+                allow_version_mismatch=args.allow_version_mismatch,
+                ingested_at=args.ingested_at,
+            )
+            _write_output(result.payload, args.out)
+            return result.exit_code
 
         raise UsageError(f"Unknown command: {args.command}")
     except (UsageError, NmapParseError, ScanExecutionError) as exc:
