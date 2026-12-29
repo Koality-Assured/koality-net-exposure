@@ -25,6 +25,14 @@ from net_exposure.parser import (
     parse_nmap_xml_file,
     serialize_inventory,
 )
+from net_exposure.profiles import (
+    list_profiles,
+    load_profile_file,
+    profile_to_dict,
+    resolve_profile,
+    serialize_json_bytes,
+    serialize_profile,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -74,7 +82,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--profile",
         default=DEFAULT_PROFILE_NAME,
         help=(
-            f"Built-in scan profile name (default: '{DEFAULT_PROFILE_NAME}'; "
+            f"Built-in scan profile name or path to profile JSON (default: '{DEFAULT_PROFILE_NAME}'; "
             f"available: {', '.join(sorted(BUILT_IN_PROFILES))})."
         ),
     )
@@ -106,6 +114,52 @@ def _build_parser() -> argparse.ArgumentParser:
         "--out",
         default=None,
         help="Output file path, or '-' to write UTF-8 LF JSON to stdout.",
+    )
+
+    profile_cmd = subparsers.add_parser(
+        "profile",
+        help="List, inspect, and strictly validate declarative scan profiles.",
+    )
+    profile_subparsers = profile_cmd.add_subparsers(
+        dest="profile_command", required=True
+    )
+
+    profile_list_cmd = profile_subparsers.add_parser(
+        "list",
+        help="List validated built-in scan profiles deterministically.",
+    )
+    profile_list_cmd.add_argument(
+        "--out",
+        default="-",
+        help="Output file path, or '-' to write UTF-8 LF JSON to stdout (default: '-').",
+    )
+
+    profile_show_cmd = profile_subparsers.add_parser(
+        "show",
+        help="Show a validated built-in scan profile by name or a profile JSON file by path.",
+    )
+    profile_show_cmd.add_argument(
+        "profile",
+        help="Built-in profile name or path to a declarative profile JSON file.",
+    )
+    profile_show_cmd.add_argument(
+        "--out",
+        default="-",
+        help="Output file path, or '-' to write UTF-8 LF JSON to stdout (default: '-').",
+    )
+
+    profile_validate_cmd = profile_subparsers.add_parser(
+        "validate",
+        help="Strictly validate a declarative scan profile JSON file (exit 0 valid, 2 invalid).",
+    )
+    profile_validate_cmd.add_argument(
+        "path",
+        help="Path to declarative scan profile JSON file.",
+    )
+    profile_validate_cmd.add_argument(
+        "--out",
+        default="-",
+        help="Output file path, or '-' to write UTF-8 LF JSON to stdout (default: '-').",
     )
 
     baseline_cmd = subparsers.add_parser(
@@ -239,6 +293,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             if write_stdout:
                 _write_output(result.payload, "-")
             return 0
+
+        if args.command == "profile":
+            if args.profile_command == "list":
+                profiles = [profile_to_dict(p) for p in list_profiles()]
+                _write_output(serialize_json_bytes({"profiles": profiles}), args.out)
+                return 0
+            if args.profile_command == "show":
+                profile = resolve_profile(args.profile)
+                _write_output(serialize_profile(profile), args.out)
+                return 0
+            if args.profile_command == "validate":
+                profile = load_profile_file(Path(args.path))
+                payload_dict = {"valid": True, **profile_to_dict(profile)}
+                _write_output(serialize_json_bytes(payload_dict), args.out)
+                return 0
+            raise UsageError(f"Unknown profile command: {args.profile_command}")
 
         if args.command == "baseline":
             if args.baseline_command == "set":

@@ -1,0 +1,28 @@
+{
+  "schema_version": "1",
+  "name": "tcp-sv-basic",
+  "description": "TCP connect scan with bounded service/version detection.",
+  "nmap_version": "7.993",
+  "flags": [
+    "-Pn",
+    "-sT",
+    "-sV",
+    "--version-intensity",
+    "5",
+    "-T3",
+    "--top-ports",
+    "1000",
+    "--max-rate",
+    "50",
+    "--max-parallelism",
+    "5",
+    "--open",
+    "--reason"
+  ],
+  "scripts": [],
+  "timeout_seconds": 300,
+  "pacing": {
+    "max_rate": 50,
+    "max_parallelism": 5
+  }
+}

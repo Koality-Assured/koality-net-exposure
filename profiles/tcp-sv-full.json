@@ -1,0 +1,37 @@
+{
+  "schema_version": "1",
+  "name": "tcp-sv-full",
+  "description": "TCP connect scan with deeper service/version detection and safe read-only inventory NSE scripts.",
+  "nmap_version": "7.993",
+  "flags": [
+    "-Pn",
+    "-sT",
+    "-sV",
+    "--version-intensity",
+    "7",
+    "-T3",
+    "--top-ports",
+    "1000",
+    "--max-rate",
+    "50",
+    "--min-parallelism",
+    "1",
+    "--max-parallelism",
+    "5",
+    "--open",
+    "--reason"
+  ],
+  "scripts": [
+    "http-headers",
+    "http-server-header",
+    "http-title",
+    "ssh-hostkey",
+    "ssl-cert"
+  ],
+  "timeout_seconds": 600,
+  "pacing": {
+    "max_rate": 50,
+    "min_parallelism": 1,
+    "max_parallelism": 5
+  }
+}

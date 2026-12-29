@@ -11,6 +11,7 @@ from net_exposure.errors import NmapParseError
 from net_exposure.schema import (
     load_findings_envelope_schema,
     load_inventory_schema,
+    load_profile_schema,
     validate_inventory,
 )
 
@@ -18,12 +19,15 @@ from net_exposure.schema import (
 def test_schemas_are_valid_draft_2020_12() -> None:
     inv_schema = load_inventory_schema()
     env_schema = load_findings_envelope_schema()
+    prof_schema = load_profile_schema()
 
     Draft202012Validator.check_schema(inv_schema)
     Draft202012Validator.check_schema(env_schema)
+    Draft202012Validator.check_schema(prof_schema)
 
     assert inv_schema["properties"]["schema_version"]["const"] == "1"
     assert env_schema["properties"]["envelope_version"]["const"] == "0"
+    assert prof_schema["properties"]["schema_version"]["const"] == "1"
 
 
 def test_inventory_schema_rejects_invalid_documents() -> None:
