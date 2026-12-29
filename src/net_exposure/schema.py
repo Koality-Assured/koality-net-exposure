@@ -94,7 +94,10 @@ def normalize_rfc3339_utc(value: str) -> str:
     if parsed.tzinfo is None:
         raise ValueError(f"Timestamp must include a timezone designator: {value!r}")
 
-    utc_dt = parsed.astimezone(timezone.utc)
+    try:
+        utc_dt = parsed.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError(f"Timestamp overflows UTC datetime range: {value!r}") from exc
     if utc_dt.microsecond:
         frac = f"{utc_dt.microsecond:06d}".rstrip("0")
         return utc_dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{frac}Z"

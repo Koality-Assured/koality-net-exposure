@@ -74,11 +74,14 @@ _WIN_DRIVE_PREFIX_RE = re.compile(r"\A[A-Za-z]:")
 _WIN_RESERVED_NAMES: frozenset[str] = frozenset(
     {
         "CON",
+        "CONIN$",
+        "CONOUT$",
+        "CLOCK$",
         "PRN",
         "AUX",
         "NUL",
-        *(f"COM{i}" for i in range(1, 10)),
-        *(f"LPT{i}" for i in range(1, 10)),
+        *(f"COM{i}" for i in range(10)),
+        *(f"LPT{i}" for i in range(10)),
     }
 )
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
@@ -214,6 +217,10 @@ def validate_path_input(raw_path: str | os.PathLike[str], *, label: str) -> Path
             if not cleaned:
                 raise UsageError(
                     f"Invalid {label} path {raw!r}: invalid path component {segment!r}."
+                )
+            if segment != cleaned:
+                raise UsageError(
+                    f"Invalid {label} path {raw!r}: trailing dot or space in path component {segment!r} is not allowed."
                 )
             stem = cleaned.split(".", 1)[0].upper()
             if stem in _WIN_RESERVED_NAMES:
@@ -461,7 +468,11 @@ def _read_store_file(path: Path, *, label: str, max_bytes: int) -> bytes:
     )
 
 
-def _ensure_dir_safe(path: Path, *, label: str) -> None:
+def _ensure_dir_safe(path: Path, *, label: str) -> bool:
+    """Ensure directory exists without following symlinks/junctions.
+
+    Returns ``True`` if this call created the directory, ``False`` if it existed.
+    """
     _reject_reparse_or_symlink(path, label=label)
     if path.exists():
         try:
@@ -475,11 +486,12 @@ def _ensure_dir_safe(path: Path, *, label: str) -> None:
             raise UsageError(f"Refusing reparse point/junction for {label}: {path}")
         if not stat.S_ISDIR(st.st_mode):
             raise UsageError(f"{label.capitalize()} is not a directory: {path}")
-        return
+        return False
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise UsageError(f"Failed to create {label} {path}: {exc}") from exc
+    return True
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -1067,18 +1079,23 @@ def append_baseline_record(
     inventories_dir = objects_dir / INVENTORIES_DIRNAME
     records_dir = objects_dir / RECORDS_DIRNAME
 
-    _ensure_dir_safe(store_path, label="baseline store")
-    _ensure_dir_safe(objects_dir, label="baseline objects dir")
-    _ensure_dir_safe(inventories_dir, label="baseline inventories dir")
-    _ensure_dir_safe(records_dir, label="baseline records dir")
-
-    inv_blob_path = inventories_dir / f"{inv_sha256}.json"
-    rec_blob_path = records_dir / f"{record_hash}.json"
-    head_path = store_path / HEAD_FILENAME
-
+    created_dirs: list[Path] = []
     created_inv = False
     created_rec = False
     try:
+        if _ensure_dir_safe(store_path, label="baseline store"):
+            created_dirs.append(store_path)
+        if _ensure_dir_safe(objects_dir, label="baseline objects dir"):
+            created_dirs.append(objects_dir)
+        if _ensure_dir_safe(inventories_dir, label="baseline inventories dir"):
+            created_dirs.append(inventories_dir)
+        if _ensure_dir_safe(records_dir, label="baseline records dir"):
+            created_dirs.append(records_dir)
+
+        inv_blob_path = inventories_dir / f"{inv_sha256}.json"
+        rec_blob_path = records_dir / f"{record_hash}.json"
+        head_path = store_path / HEAD_FILENAME
+
         created_inv = _write_immutable_bytes(
             inv_blob_path,
             canonical_inv_bytes,
@@ -1106,6 +1123,11 @@ def append_baseline_record(
         if created_inv:
             try:
                 inv_blob_path.unlink()
+            except OSError:
+                pass
+        for created_dir in reversed(created_dirs):
+            try:
+                created_dir.rmdir()
             except OSError:
                 pass
         raise
@@ -1174,19 +1196,55 @@ def get_baseline_history(store_dir: str | os.PathLike[str]) -> dict[str, Any]:
     }
 
 
-def _load_inventory_from_record_file(record_path: Path) -> dict[str, Any]:
-    raw_bytes = _read_regular_file_bounded(
-        record_path,
-        label="baseline record",
-        max_bytes=MAX_RECORD_FILE_BYTES,
-        require_single_link=True,
-        error_cls=BaselineIntegrityError,
-    )
-    data = _strict_parse_json_object(
-        raw_bytes, label="baseline record", error_cls=BaselineIntegrityError
-    )
+def _enclosing_store_dir(path: Path) -> Path | None:
+    """If ``path`` sits at ``<store>/objects/records/<name>``, return ``<store>``."""
+    parent_name = path.parent.name
+    grandparent_name = path.parent.parent.name
+    if os.name == "nt":
+        parent_name = parent_name.lower()
+        grandparent_name = grandparent_name.lower()
+    if parent_name == RECORDS_DIRNAME and grandparent_name == OBJECTS_DIRNAME:
+        candidate = path.parent.parent.parent
+        if candidate != path.parent.parent:
+            return candidate
+    return None
+
+
+def _load_inventory_from_record_file(
+    record_path: Path,
+    *,
+    raw_bytes: bytes | None = None,
+    data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    enclosing = _enclosing_store_dir(record_path)
+    if enclosing is not None and (enclosing / HEAD_FILENAME).exists():
+        verify_baseline_store(enclosing)
+
+    if raw_bytes is None:
+        raw_bytes = _read_regular_file_bounded(
+            record_path,
+            label="baseline record",
+            max_bytes=MAX_RECORD_FILE_BYTES,
+            require_single_link=True,
+            error_cls=BaselineIntegrityError,
+        )
+    else:
+        st = _check_store_entry_no_reparse(record_path, label="baseline record")
+        if st.st_nlink != 1:
+            raise BaselineIntegrityError(
+                f"Refusing hardlinked file (st_nlink={st.st_nlink}) for baseline record path: {record_path}"
+            )
+        if len(raw_bytes) > MAX_RECORD_FILE_BYTES:
+            raise BaselineIntegrityError(
+                f"Baseline record file exceeds maximum allowed size ({MAX_RECORD_FILE_BYTES} bytes): {record_path}"
+            )
+
+    if data is None:
+        data = _strict_parse_json_object(
+            raw_bytes, label="baseline record", error_cls=BaselineIntegrityError
+        )
     record = _record_from_dict(data)
-    if record_path.parent.name == RECORDS_DIRNAME:
+    if enclosing is not None:
         expected_name = f"{record.record_hash}.json"
         if record_path.name != expected_name:
             raise BaselineIntegrityError(
@@ -1220,7 +1278,9 @@ def load_baseline_inventory(
     - Directory: runs full ``verify_baseline_store`` and loads ``HEAD`` (or selected
       ``seq`` / ``record_hash``).
     - Baseline record JSON file (``record_type == "baseline_record"``): validates
-      record integrity, canonical bytes, sibling inventory blob hash, and bindings.
+      full enclosing store when inside ``<store>/objects/records/`` with ``HEAD``,
+      validates record integrity, canonical bytes, sibling inventory blob hash,
+      and bindings.
     - Raw ``inventory-v1`` JSON file: validates strictly (backward compatible with
       Slice 4 ``nexscan diff``).
     """
@@ -1246,6 +1306,9 @@ def load_baseline_inventory(
             "--baseline-seq and --baseline-hash require --baseline to be a baseline store directory."
         )
 
+    if _enclosing_store_dir(baseline_path) is not None:
+        return _load_inventory_from_record_file(baseline_path)
+
     raw_bytes = _read_regular_file_bounded(
         baseline_path,
         label="baseline",
@@ -1256,6 +1319,8 @@ def load_baseline_inventory(
         raw_bytes, label="baseline", error_cls=NmapParseError
     )
     if data.get("record_type") == BASELINE_RECORD_TYPE:
-        return _load_inventory_from_record_file(baseline_path)
+        return _load_inventory_from_record_file(
+            baseline_path, raw_bytes=raw_bytes, data=data
+        )
     validate_inventory(data)
     return data

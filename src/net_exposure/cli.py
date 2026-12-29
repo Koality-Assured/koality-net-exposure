@@ -9,6 +9,7 @@ from pathlib import Path
 
 from net_exposure import __version__
 from net_exposure.baseline import (
+    _enclosing_store_dir,
     append_baseline_record,
     atomic_write_bytes,
     check_output_collision,
@@ -493,9 +494,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             baseline_path = validate_path_input(args.baseline, label="baseline")
             current_path = validate_path_input(args.current, label="current")
             protected = (baseline_path, current_path)
+            enclosing_store = (
+                _enclosing_store_dir(baseline_path)
+                if not baseline_path.is_dir()
+                else None
+            )
+            protected_dirs = (enclosing_store,) if enclosing_store is not None else ()
             if args.out != "-":
                 out_path = validate_path_input(args.out, label="output file")
-                check_output_collision(out_path, protected, label="output file")
+                check_output_collision(
+                    out_path,
+                    protected,
+                    protected_dirs=protected_dirs,
+                    label="output file",
+                )
             result = diff_inventory_files(
                 args.baseline,
                 args.current,
@@ -504,7 +516,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 baseline_seq=baseline_seq,
                 baseline_hash=args.baseline_hash,
             )
-            _write_output(result.payload, args.out, protected_paths=protected)
+            _write_output(
+                result.payload,
+                args.out,
+                protected_paths=protected,
+                protected_dirs=protected_dirs,
+            )
             return result.exit_code
 
         raise UsageError(f"Unknown command: {args.command}")

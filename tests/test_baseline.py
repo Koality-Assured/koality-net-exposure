@@ -840,3 +840,135 @@ def test_show_baseline_record_missing_seq_or_hash_exits_2(tmp_path: Path) -> Non
         show_baseline_record(store, seq=99)
     with pytest.raises(UsageError, match="not found"):
         show_baseline_record(store, record_hash="f" * 64)
+
+
+def test_r1_extreme_rfc3339_timestamps_exit_2_not_1(tmp_path: Path) -> None:
+    from net_exposure.schema import normalize_rfc3339_utc
+
+    inv = _write_inv(tmp_path, "inv.json", _make_inventory())
+    for extreme_ts in (
+        "0001-01-01T00:00:00+05:30",
+        "9999-12-31T23:59:59-08:00",
+    ):
+        with pytest.raises(ValueError, match="overflows UTC"):
+            normalize_rfc3339_utc(extreme_ts)
+        res = _run_cli(
+            [
+                "diff",
+                "--baseline",
+                str(inv),
+                "--current",
+                str(inv),
+                "--ingested-at",
+                extreme_ts,
+            ]
+        )
+        assert res.returncode == 2, (
+            f"expected exit 2 (not 1) for {extreme_ts!r}, got {res.returncode}: {res.stderr}"
+        )
+
+
+def test_r1_diff_record_file_protects_enclosing_store_and_verifies_chain(
+    tmp_path: Path,
+) -> None:
+    store, records, _ = _build_chain(tmp_path)
+    current = _write_inv(tmp_path, "cur.json", _make_inventory(version="2.0.0"))
+    rec2_path = (
+        store / OBJECTS_DIRNAME / RECORDS_DIRNAME / f"{records[2].record_hash}.json"
+    )
+    head_path = store / HEAD_FILENAME
+    original_head = head_path.read_bytes()
+
+    # Refuses --out <store>/HEAD when --baseline is a record file inside <store>
+    res_head = _run_cli(
+        [
+            "diff",
+            "--baseline",
+            str(rec2_path),
+            "--current",
+            str(current),
+            "--out",
+            str(head_path),
+        ]
+    )
+    assert res_head.returncode == 2
+    assert head_path.read_bytes() == original_head
+
+    # Refuses --out <store>/objects/inventories/<sha>.json as well
+    inv_blob = (
+        store
+        / OBJECTS_DIRNAME
+        / INVENTORIES_DIRNAME
+        / f"{records[2].inventory_sha256}.json"
+    )
+    original_blob = inv_blob.read_bytes()
+    res_blob = _run_cli(
+        [
+            "diff",
+            "--baseline",
+            str(rec2_path),
+            "--current",
+            str(current),
+            "--out",
+            str(inv_blob),
+        ]
+    )
+    assert res_blob.returncode == 2
+    assert inv_blob.read_bytes() == original_blob
+
+    # Deleting genesis record makes diff against single record file inside store fail closed (exit 3)
+    (
+        store / OBJECTS_DIRNAME / RECORDS_DIRNAME / f"{records[0].record_hash}.json"
+    ).unlink()
+    res_broken = _run_cli(
+        [
+            "diff",
+            "--baseline",
+            str(rec2_path),
+            "--current",
+            str(current),
+        ]
+    )
+    assert res_broken.returncode == 3
+
+
+def test_r1_windows_intermediate_trailing_dot_space_and_extra_reserved_names(
+    tmp_path: Path,
+) -> None:
+    from net_exposure.baseline import validate_path_input
+
+    bad_windows_paths = (
+        r"store.\HEAD",
+        r"store \HEAD",
+        r"foo..\bar.json",
+        "CONIN$",
+        "CONOUT$",
+        "CLOCK$",
+        "COM0",
+        "LPT0",
+        "COM0.json",
+        "LPT0.json",
+    )
+    with patch("net_exposure.baseline.os.name", "nt"):
+        for bad in bad_windows_paths:
+            with pytest.raises(UsageError):
+                validate_path_input(bad, label="test")
+
+
+def test_r1_failed_initial_append_rolls_back_empty_store_dirs(tmp_path: Path) -> None:
+    store = tmp_path / "new_store"
+    inv = _write_inv(tmp_path, "inv.json", _make_inventory())
+
+    with patch(
+        "net_exposure.baseline.atomic_write_bytes",
+        side_effect=UsageError("simulated HEAD write failure"),
+    ):
+        with pytest.raises(UsageError, match="simulated HEAD write failure"):
+            append_baseline_record(inv, store, auth_hash="a" * 64)
+
+    assert not store.exists()
+
+    # Retrying succeeds cleanly at sequence 0
+    rec = append_baseline_record(inv, store, auth_hash="a" * 64)
+    assert rec.sequence == 0
+    assert verify_baseline_store(store).head_record_hash == rec.record_hash
