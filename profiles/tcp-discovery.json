@@ -1,0 +1,25 @@
+{
+  "schema_version": "1",
+  "name": "tcp-discovery",
+  "description": "Conservative TCP connect discovery across common ports.",
+  "nmap_version": "7.993",
+  "flags": [
+    "-Pn",
+    "-sT",
+    "-T3",
+    "--top-ports",
+    "1000",
+    "--max-rate",
+    "100",
+    "--max-parallelism",
+    "10",
+    "--open",
+    "--reason"
+  ],
+  "scripts": [],
+  "timeout_seconds": 300,
+  "pacing": {
+    "max_rate": 100,
+    "max_parallelism": 10
+  }
+}

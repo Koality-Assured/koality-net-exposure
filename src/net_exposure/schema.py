@@ -51,8 +51,19 @@ def load_findings_envelope_schema() -> dict[str, Any]:
 
 
 @lru_cache(maxsize=1)
+def load_profile_schema() -> dict[str, Any]:
+    """Load the canonical declarative scan profile v1 JSON Schema."""
+    return _load_schema_file("profile-v1.schema.json")
+
+
+@lru_cache(maxsize=1)
 def _inventory_validator() -> Draft202012Validator:
     return Draft202012Validator(load_inventory_schema())
+
+
+@lru_cache(maxsize=1)
+def _profile_validator() -> Draft202012Validator:
+    return Draft202012Validator(load_profile_schema())
 
 
 def normalize_rfc3339_utc(value: str) -> str:

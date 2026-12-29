@@ -2,130 +2,92 @@
 
 from __future__ import annotations
 
-import hashlib
 import ipaddress
-import json
-import math
-import os
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
 
 from net_exposure.errors import ScanExecutionError, UsageError
 from net_exposure.parser import parse_nmap_xml, serialize_inventory
+from net_exposure.profiles import (
+    ALLOWED_BOOL_FLAGS,
+    ALLOWED_VALUE_FLAGS,
+    BUILT_IN_PROFILES,
+    DEFAULT_CAPTURE_TIMEOUT_SECONDS,
+    DEFAULT_PROFILE_NAME,
+    MAX_INT_DIGITS,
+    MAX_JSON_DEPTH,
+    PINNED_NMAP_VERSION,
+    ScanProfile,
+    _check_json_depth,
+    _check_single_reparse_or_symlink,
+    _has_surrogate,
+    _parse_finite_float,
+    _reject_duplicate_keys,
+    _reject_json_constant,
+    _reject_reparse_or_symlink,
+    _reject_surrogates_in_json,
+    _sha256_canonical,
+    load_profile,
+    load_strict_json_object,
+    resolve_profile,
+    serialize_json_bytes,
+    validate_profile,
+    validate_profile_flags,
+)
 
 CAPTURE_SCHEMA_VERSION = "1"
-DEFAULT_PROFILE_NAME = "tcp-discovery"
-DEFAULT_CAPTURE_TIMEOUT_SECONDS = 300
-MAX_JSON_DEPTH = 64
-MAX_INT_DIGITS = 64
-PINNED_NMAP_VERSION = "7.993"
 CAPTURE_XML_FILENAME = "capture.xml"
 INVENTORY_JSON_FILENAME = "inventory.json"
 DRY_RUN_JSON_FILENAME = "dry-run.json"
 _EPHEMERAL_XML_PLACEHOLDER = "<ephemeral>/capture.xml"
 
-_ASCII_INT_RE = re.compile(r"\A[0-9]+\Z")
 _SHELL_META_RE = re.compile(r"[;&|`$<>()\r\n\0]")
-_FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
 _IPV4_MAPPED_V6 = ipaddress.IPv6Network("::ffff:0:0/96")
 _IPNet = ipaddress.IPv4Network | ipaddress.IPv6Network
 
-
-def _validate_int_range(flag: str, low: int, high: int) -> Callable[[str], None]:
-    def _check(value: str) -> None:
-        if len(value) > MAX_INT_DIGITS or _ASCII_INT_RE.fullmatch(value) is None:
-            raise UsageError(
-                f"Invalid value for profile flag {flag}: expected integer in [{low}, {high}], got {value!r}."
-            )
-        try:
-            parsed = int(value, 10)
-        except ValueError as exc:
-            raise UsageError(
-                f"Invalid value for profile flag {flag}: expected integer in [{low}, {high}], got {value!r}."
-            ) from exc
-        if not (low <= parsed <= high):
-            raise UsageError(
-                f"Value for profile flag {flag} out of range [{low}, {high}]: {parsed}."
-            )
-
-    return _check
-
-
-# Strict flag allowlist for built-in declarative scan profiles.
-# Output flags (-o*) and target flags (-iL, --) are intentionally excluded so
-# the engine controls evidence output and target scoping exclusively.
-ALLOWED_BOOL_FLAGS: frozenset[str] = frozenset(
-    {
-        "-Pn",
-        "-sT",
-        "-sV",
-        "-n",
-        "-T1",
-        "-T2",
-        "-T3",
-        "--open",
-        "--reason",
-    }
-)
-
-ALLOWED_VALUE_FLAGS: dict[str, Callable[[str], None]] = {
-    "--top-ports": _validate_int_range("--top-ports", 1, 65535),
-    "--max-rate": _validate_int_range("--max-rate", 1, 10000),
-    "--max-parallelism": _validate_int_range("--max-parallelism", 1, 256),
-    "--version-intensity": _validate_int_range("--version-intensity", 0, 9),
-}
-
-# Pinned built-in declarative scan profiles (kept as data, separate from engine).
-BUILT_IN_PROFILES: dict[str, dict[str, Any]] = {
-    "tcp-discovery": {
-        "schema_version": "1",
-        "name": "tcp-discovery",
-        "description": "Conservative TCP connect discovery across common ports.",
-        "pinned_nmap_version": PINNED_NMAP_VERSION,
-        "flags": [
-            "-Pn",
-            "-sT",
-            "-T3",
-            "--top-ports",
-            "1000",
-            "--max-rate",
-            "100",
-            "--max-parallelism",
-            "10",
-            "--open",
-            "--reason",
-        ],
-    },
-    "tcp-sv-basic": {
-        "schema_version": "1",
-        "name": "tcp-sv-basic",
-        "description": "TCP connect scan with bounded service/version detection.",
-        "pinned_nmap_version": PINNED_NMAP_VERSION,
-        "flags": [
-            "-Pn",
-            "-sT",
-            "-sV",
-            "--version-intensity",
-            "5",
-            "-T3",
-            "--top-ports",
-            "1000",
-            "--max-rate",
-            "50",
-            "--max-parallelism",
-            "5",
-            "--open",
-            "--reason",
-        ],
-    },
-}
+__all__ = [
+    "ALLOWED_BOOL_FLAGS",
+    "ALLOWED_VALUE_FLAGS",
+    "BUILT_IN_PROFILES",
+    "CAPTURE_SCHEMA_VERSION",
+    "CAPTURE_XML_FILENAME",
+    "DEFAULT_CAPTURE_TIMEOUT_SECONDS",
+    "DEFAULT_PROFILE_NAME",
+    "DRY_RUN_JSON_FILENAME",
+    "INVENTORY_JSON_FILENAME",
+    "MAX_INT_DIGITS",
+    "MAX_JSON_DEPTH",
+    "PINNED_NMAP_VERSION",
+    "Allowlist",
+    "CaptureResult",
+    "ScanProfile",
+    "_check_json_depth",
+    "_check_single_reparse_or_symlink",
+    "_has_surrogate",
+    "_parse_finite_float",
+    "_reject_duplicate_keys",
+    "_reject_json_constant",
+    "_reject_reparse_or_symlink",
+    "_reject_surrogates_in_json",
+    "_sha256_canonical",
+    "build_dry_run_plan",
+    "build_nmap_argv",
+    "enforce_allowlist",
+    "load_allowlist",
+    "load_profile",
+    "normalize_targets",
+    "parse_ip_target",
+    "run_capture",
+    "serialize_json_bytes",
+    "validate_profile",
+    "validate_profile_flags",
+]
 
 
 @dataclass(frozen=True)
@@ -139,18 +101,6 @@ class Allowlist:
 
 
 @dataclass(frozen=True)
-class ScanProfile:
-    """Validated immutable scan profile with deterministic SHA-256 digest."""
-
-    schema_version: str
-    name: str
-    description: str
-    pinned_nmap_version: str
-    flags: tuple[str, ...]
-    profile_hash: str
-
-
-@dataclass(frozen=True)
 class CaptureResult:
     """Structured result returned by `run_capture`."""
 
@@ -160,122 +110,6 @@ class CaptureResult:
     xml_bytes: bytes | None = None
     xml_path: Path | None = None
     json_path: Path | None = None
-
-
-def serialize_json_bytes(data: Mapping[str, Any]) -> bytes:
-    """Serialize a mapping deterministically as UTF-8 LF JSON bytes."""
-    text = json.dumps(
-        data,
-        indent=2,
-        sort_keys=True,
-        ensure_ascii=False,
-        allow_nan=False,
-    )
-    return (text + "\n").encode("utf-8")
-
-
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in obj:
-            raise UsageError(f"Duplicate key in allowlist JSON: {key!r}")
-        obj[key] = value
-    return obj
-
-
-def _reject_json_constant(token: str) -> NoReturn:
-    raise UsageError(f"Invalid JSON constant in allowlist: {token}")
-
-
-def _parse_finite_float(token: str) -> float:
-    try:
-        value = float(token)
-    except ValueError as exc:
-        raise UsageError(f"Invalid float in allowlist JSON: {token}") from exc
-    if not math.isfinite(value):
-        raise UsageError(f"Non-finite float in allowlist JSON: {token}")
-    return value
-
-
-def _check_json_depth(raw_text: str, *, max_depth: int = MAX_JSON_DEPTH) -> None:
-    depth = 0
-    in_string = False
-    escape = False
-    for ch in raw_text:
-        if in_string:
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_string = False
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch in "{[":
-            depth += 1
-            if depth > max_depth:
-                raise UsageError(
-                    f"Allowlist JSON exceeds maximum nesting depth of {max_depth}."
-                )
-        elif ch in "}]":
-            depth -= 1
-
-
-def _has_surrogate(text: str) -> bool:
-    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
-
-
-def _reject_surrogates_in_json(obj: Any) -> None:
-    stack: list[Any] = [obj]
-    while stack:
-        current = stack.pop()
-        if isinstance(current, str):
-            if _has_surrogate(current):
-                raise UsageError(
-                    "Allowlist JSON contains disallowed lone UTF-16 surrogate character."
-                )
-        elif isinstance(current, dict):
-            for key, value in current.items():
-                stack.append(key)
-                stack.append(value)
-        elif isinstance(current, list):
-            stack.extend(current)
-
-
-def _check_single_reparse_or_symlink(path: Path, *, label: str) -> None:
-    """Reject a single path component if it is a symlink, junction, or reparse point."""
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        raise UsageError(f"Failed to inspect {label} path {path}: {exc}") from exc
-
-    if stat.S_ISLNK(st.st_mode):
-        raise UsageError(f"Refusing symlink for {label} path: {path}")
-    file_attrs = getattr(st, "st_file_attributes", 0)
-    if isinstance(file_attrs, int) and (file_attrs & _FILE_ATTRIBUTE_REPARSE_POINT):
-        raise UsageError(f"Refusing reparse point/junction for {label} path: {path}")
-    is_junction = getattr(path, "is_junction", None)
-    if callable(is_junction):
-        try:
-            if is_junction():
-                raise UsageError(f"Refusing junction for {label} path: {path}")
-        except OSError as exc:
-            raise UsageError(f"Failed to inspect {label} path {path}: {exc}") from exc
-
-
-def _reject_reparse_or_symlink(path: Path, *, label: str) -> None:
-    """Reject symlinks, NTFS junctions, and reparse points on any path component."""
-    base = path if path.is_absolute() else Path.cwd() / path
-    parts = base.parts
-    if not parts:
-        return
-    current = Path(parts[0])
-    for part in parts[1:]:
-        current = current / part
-        _check_single_reparse_or_symlink(current, label=label)
 
 
 def _validate_allowlist_text_field(value: Any, field_name: str) -> str:
@@ -297,20 +131,6 @@ def _validate_allowlist_text_field(value: Any, field_name: str) -> str:
             f"Allowlist missing required non-empty string field '{field_name}'."
         )
     return stripped
-
-
-def _sha256_canonical(obj: Any) -> str:
-    try:
-        canonical = json.dumps(
-            obj,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        ).encode("utf-8")
-    except (UnicodeEncodeError, ValueError, TypeError) as exc:
-        raise UsageError(f"Failed to canonicalize JSON for hashing: {exc}") from exc
-    return hashlib.sha256(canonical).hexdigest()
 
 
 def _format_network(net: _IPNet) -> str:
@@ -379,130 +199,9 @@ def normalize_targets(targets: Sequence[str]) -> tuple[_IPNet, ...]:
     return ordered
 
 
-def validate_profile_flags(flags: Sequence[str]) -> tuple[str, ...]:
-    """Validate declarative profile flags strictly against the engine allowlist."""
-    if not flags:
-        raise UsageError("Scan profile must specify at least one flag.")
-
-    validated: list[str] = []
-    idx = 0
-    while idx < len(flags):
-        token = flags[idx]
-        if not isinstance(token, str) or not token:
-            raise UsageError(f"Invalid profile flag token: {token!r}")
-        if _SHELL_META_RE.search(token) is not None:
-            raise UsageError(f"Disallowed shell metacharacter in flag: {token!r}")
-        if token.startswith("-o"):
-            raise UsageError(
-                f"Output flag {token!r} is forbidden in profiles; output is managed by the engine."
-            )
-        if token in ALLOWED_BOOL_FLAGS:
-            validated.append(token)
-            idx += 1
-            continue
-        if token in ALLOWED_VALUE_FLAGS:
-            if idx + 1 >= len(flags):
-                raise UsageError(f"Profile flag {token!r} requires a value.")
-            value = flags[idx + 1]
-            if not isinstance(value, str) or not value:
-                raise UsageError(f"Invalid value for profile flag {token!r}: {value!r}")
-            if _SHELL_META_RE.search(value) is not None:
-                raise UsageError(
-                    f"Disallowed shell metacharacter in value for {token!r}: {value!r}"
-                )
-            ALLOWED_VALUE_FLAGS[token](value)
-            validated.extend([token, value])
-            idx += 2
-            continue
-        raise UsageError(f"Unsupported or disallowed profile flag: {token!r}")
-
-    return tuple(validated)
-
-
-def validate_profile(raw_profile: Mapping[str, Any]) -> ScanProfile:
-    """Validate a declarative scan profile mapping and compute its canonical hash."""
-    if not isinstance(raw_profile, Mapping):
-        raise UsageError("Scan profile must be a mapping.")
-
-    schema_version = raw_profile.get("schema_version")
-    if schema_version != "1":
-        raise UsageError(
-            f"Unsupported profile schema_version: {schema_version!r} (expected '1')."
-        )
-
-    name = raw_profile.get("name")
-    if not isinstance(name, str) or not name.strip():
-        raise UsageError("Scan profile missing non-empty 'name'.")
-
-    description = raw_profile.get("description", "")
-    if not isinstance(description, str):
-        raise UsageError("Scan profile 'description' must be a string.")
-
-    pinned_nmap_version = raw_profile.get("pinned_nmap_version")
-    if not isinstance(pinned_nmap_version, str) or not pinned_nmap_version.strip():
-        raise UsageError("Scan profile missing non-empty 'pinned_nmap_version'.")
-
-    raw_flags = raw_profile.get("flags")
-    if not isinstance(raw_flags, (list, tuple)):
-        raise UsageError("Scan profile 'flags' must be a list of strings.")
-    flags = validate_profile_flags(raw_flags)
-
-    canonical_doc = {
-        "schema_version": schema_version,
-        "name": name,
-        "description": description,
-        "pinned_nmap_version": pinned_nmap_version,
-        "flags": list(flags),
-    }
-    return ScanProfile(
-        schema_version=schema_version,
-        name=name,
-        description=description,
-        pinned_nmap_version=pinned_nmap_version,
-        flags=flags,
-        profile_hash=_sha256_canonical(canonical_doc),
-    )
-
-
-def load_profile(name: str = DEFAULT_PROFILE_NAME) -> ScanProfile:
-    """Load and validate a pinned built-in scan profile by name."""
-    raw = BUILT_IN_PROFILES.get(name)
-    if raw is None:
-        available = ", ".join(sorted(BUILT_IN_PROFILES))
-        raise UsageError(
-            f"Unknown scan profile {name!r}. Available profiles: {available}."
-        )
-    return validate_profile(raw)
-
-
 def load_allowlist(path: Path) -> Allowlist:
     """Load and strictly validate a JSON authorization allowlist file."""
-    _reject_reparse_or_symlink(path, label="allowlist")
-    if not path.exists():
-        raise UsageError(f"Allowlist file not found: {path}")
-    if path.is_dir():
-        raise UsageError(f"Allowlist path is a directory, expected a file: {path}")
-    try:
-        raw_text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise UsageError(f"Failed to read allowlist file {path}: {exc}") from exc
-
-    _check_json_depth(raw_text, max_depth=MAX_JSON_DEPTH)
-
-    try:
-        data = json.loads(
-            raw_text,
-            object_pairs_hook=_reject_duplicate_keys,
-            parse_constant=_reject_json_constant,
-            parse_float=_parse_finite_float,
-        )
-    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
-        raise UsageError(f"Invalid JSON in allowlist file {path}: {exc}") from exc
-
-    _reject_surrogates_in_json(data)
-
-    if not isinstance(data, dict):
-        raise UsageError("Allowlist JSON root must be an object.")
+    data = load_strict_json_object(path, label="allowlist")
 
     purpose = _validate_allowlist_text_field(data.get("purpose"), "purpose")
     authorization_ref = _validate_allowlist_text_field(
@@ -559,6 +258,14 @@ def build_nmap_argv(
         raise UsageError("Cannot build nmap command without targets.")
     _ensure_single_ip_family(targets)
     flags = list(validate_profile_flags(profile.flags))
+    if "--max-rate" not in flags:
+        flags.extend(["--max-rate", str(profile.pacing.max_rate)])
+    if profile.pacing.min_parallelism is not None and "--min-parallelism" not in flags:
+        flags.extend(["--min-parallelism", str(profile.pacing.min_parallelism)])
+    if "--max-parallelism" not in flags:
+        flags.extend(["--max-parallelism", str(profile.pacing.max_parallelism)])
+    if profile.scripts:
+        flags.extend(["--script", ",".join(profile.scripts)])
     if all(t.version == 6 for t in targets) and "-6" not in flags:
         flags.insert(0, "-6")
     formatted_targets = [_format_network(t) for t in targets]
@@ -594,6 +301,9 @@ def build_dry_run_plan(
             "pinned_nmap_version": profile.pinned_nmap_version,
             "profile_hash": profile.profile_hash,
             "flags": list(profile.flags),
+            "scripts": list(profile.scripts),
+            "timeout_seconds": profile.timeout_seconds,
+            "pacing": profile.pacing.to_dict(),
         },
         "targets": [_format_network(t) for t in targets],
         "allowlist": allowlist_block,
@@ -675,14 +385,14 @@ def run_capture(
     fixture_xml_path: Path | None = None,
     out_dir: Path | None = None,
     out_file: Path | None = None,
-    timeout_seconds: int = DEFAULT_CAPTURE_TIMEOUT_SECONDS,
+    timeout_seconds: int | None = None,
 ) -> CaptureResult:
     """Execute capture in dry-run, offline fixture replay, or live nmap mode."""
     if dry_run and fixture_xml_path is not None:
         raise UsageError("--dry-run and --fixture-xml are mutually exclusive.")
     if out_dir is not None and out_file is not None:
         raise UsageError("--out-dir and --out are mutually exclusive.")
-    if (
+    if timeout_seconds is not None and (
         isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, int)
         or timeout_seconds <= 0
@@ -697,7 +407,10 @@ def run_capture(
     if fixture_xml_path is not None:
         _reject_reparse_or_symlink(fixture_xml_path, label="fixture XML")
 
-    profile = load_profile(profile_name)
+    profile = resolve_profile(profile_name)
+    effective_timeout = (
+        profile.timeout_seconds if timeout_seconds is None else timeout_seconds
+    )
     normalized_targets = normalize_targets(targets)
 
     # Validate allowlist whenever supplied, and require it unconditionally in live mode.
@@ -770,7 +483,7 @@ def run_capture(
         _reject_reparse_or_symlink(xml_dest, label="XML output")
         _reject_reparse_or_symlink(json_dest, label="inventory output")
         argv = build_nmap_argv(nmap_bin, profile, normalized_targets, str(xml_dest))
-        xml_bytes = _execute_nmap(argv, xml_dest, timeout_seconds=timeout_seconds)
+        xml_bytes = _execute_nmap(argv, xml_dest, timeout_seconds=effective_timeout)
         inventory = parse_nmap_xml(xml_bytes, profile_hash=profile.profile_hash)
         payload = serialize_inventory(inventory)
         _write_bytes_file(json_dest, payload)
@@ -786,7 +499,7 @@ def run_capture(
     with tempfile.TemporaryDirectory(prefix="nexscan-capture-") as tmp_dir:
         tmp_xml = Path(tmp_dir) / CAPTURE_XML_FILENAME
         argv = build_nmap_argv(nmap_bin, profile, normalized_targets, str(tmp_xml))
-        xml_bytes = _execute_nmap(argv, tmp_xml, timeout_seconds=timeout_seconds)
+        xml_bytes = _execute_nmap(argv, tmp_xml, timeout_seconds=effective_timeout)
 
     inventory = parse_nmap_xml(xml_bytes, profile_hash=profile.profile_hash)
     payload = serialize_inventory(inventory)

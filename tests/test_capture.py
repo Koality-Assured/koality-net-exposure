@@ -148,7 +148,7 @@ def test_dry_run_without_allowlist_and_ipv6_flag(tmp_path: Path) -> None:
 
 
 def test_built_in_profiles_are_valid_and_reject_unsafe_flags() -> None:
-    assert set(BUILT_IN_PROFILES) == {"tcp-discovery", "tcp-sv-basic"}
+    assert set(BUILT_IN_PROFILES) == {"tcp-discovery", "tcp-sv-basic", "tcp-sv-full"}
     for name in BUILT_IN_PROFILES:
         profile = load_profile(name)
         assert len(profile.profile_hash) == 64
@@ -727,7 +727,9 @@ def test_symlink_and_reparse_point_paths_rejected(tmp_path: Path) -> None:
         return _lstat
 
     # Reject symlinked --out-dir.
-    with patch("net_exposure.capture.os.lstat", _mock_lstat_for(out_dir, fake_symlink)):
+    with patch(
+        "net_exposure.profiles.os.lstat", _mock_lstat_for(out_dir, fake_symlink)
+    ):
         with pytest.raises(UsageError, match="Refusing symlink"):
             run_capture(
                 targets=["203.0.113.10"],
@@ -736,7 +738,9 @@ def test_symlink_and_reparse_point_paths_rejected(tmp_path: Path) -> None:
             )
 
     # Reject NTFS reparse-point/junction --out-dir.
-    with patch("net_exposure.capture.os.lstat", _mock_lstat_for(out_dir, fake_reparse)):
+    with patch(
+        "net_exposure.profiles.os.lstat", _mock_lstat_for(out_dir, fake_reparse)
+    ):
         with pytest.raises(UsageError, match="Refusing reparse point/junction"):
             run_capture(
                 targets=["203.0.113.10"],
@@ -745,7 +749,9 @@ def test_symlink_and_reparse_point_paths_rejected(tmp_path: Path) -> None:
             )
 
     # Reject symlinked --fixture-xml.
-    with patch("net_exposure.capture.os.lstat", _mock_lstat_for(fixture, fake_symlink)):
+    with patch(
+        "net_exposure.profiles.os.lstat", _mock_lstat_for(fixture, fake_symlink)
+    ):
         with pytest.raises(UsageError, match="Refusing symlink"):
             run_capture(
                 targets=["203.0.113.10"],
@@ -753,7 +759,9 @@ def test_symlink_and_reparse_point_paths_rejected(tmp_path: Path) -> None:
             )
 
     # Reject NTFS reparse-point --fixture-xml.
-    with patch("net_exposure.capture.os.lstat", _mock_lstat_for(fixture, fake_reparse)):
+    with patch(
+        "net_exposure.profiles.os.lstat", _mock_lstat_for(fixture, fake_reparse)
+    ):
         with pytest.raises(UsageError, match="Refusing reparse point/junction"):
             run_capture(
                 targets=["203.0.113.10"],
