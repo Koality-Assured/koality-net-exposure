@@ -663,3 +663,105 @@ def test_baseline_set_refuses_symlink_when_supported(tmp_path: Path) -> None:
     with pytest.raises(UsageError) as exc_info:
         write_baseline_file(inv_file, link)
     assert "symlink" in str(exc_info.value).lower()
+
+
+def test_port_added_factors_state_and_service_conf() -> None:
+    baseline = _make_inventory([_make_host("203.0.113.10", ports=[])])
+    current = _make_inventory(
+        [
+            _make_host(
+                "203.0.113.10",
+                ports=[
+                    _make_port(
+                        80,
+                        state="open",
+                        service=_make_service("http", product="nginx", conf=10),
+                    ),
+                    _make_port(81, state="filtered"),
+                    _make_port(82, state="open|filtered"),
+                    _make_port(83, state="closed"),
+                    _make_port(
+                        84,
+                        state="open",
+                        service=_make_service("http-alt", method="table", conf=2),
+                    ),
+                    _make_port(
+                        85,
+                        state="open",
+                        service=_make_service("unknown", method="table", conf=0),
+                    ),
+                ],
+            )
+        ]
+    )
+
+    result = diff_inventories(baseline, current)
+    assert result.exit_code == 1
+    by_port = {f["ext_net_portid"]: f for f in result.envelope["findings"]}
+
+    assert (
+        by_port[80]["severity"],
+        by_port[80]["confidence"],
+        by_port[80]["ext_net_evidence_class"],
+    ) == ("high", "high", "verified")
+    assert (
+        by_port[81]["severity"],
+        by_port[81]["confidence"],
+        by_port[81]["ext_net_evidence_class"],
+    ) == ("low", "medium", "likely")
+    assert (
+        by_port[82]["severity"],
+        by_port[82]["confidence"],
+        by_port[82]["ext_net_evidence_class"],
+    ) == ("low", "medium", "likely")
+    assert (
+        by_port[83]["severity"],
+        by_port[83]["confidence"],
+        by_port[83]["ext_net_evidence_class"],
+    ) == ("info", "high", "verified")
+    assert (
+        by_port[84]["severity"],
+        by_port[84]["confidence"],
+        by_port[84]["ext_net_evidence_class"],
+    ) == ("low", "low", "likely")
+    assert (
+        by_port[85]["severity"],
+        by_port[85]["confidence"],
+        by_port[85]["ext_net_evidence_class"],
+    ) == ("low", "low", "unverified")
+
+
+def test_mac_only_host_identity_has_no_uri_scheme_prefix() -> None:
+    baseline = _make_inventory([])
+    current = _make_inventory(
+        [_make_host("00:00:5E:00:53:01", addrtype="mac", ports=[])]
+    )
+
+    result = diff_inventories(baseline, current)
+    assert result.exit_code == 1
+    finding = result.envelope["findings"][0]
+    assert finding["rule_id"] == "net-host-added"
+    assert finding["location"]["path"] == "mac/00-00-5E-00-53-01"
+    assert ":" not in finding["location"]["path"]
+
+
+def test_service_tunnel_downgrade_triggers_service_changed() -> None:
+    tls_svc = _make_service("http", product="nginx", version="1.26.1", conf=10)
+    tls_svc["tunnel"] = "ssl"
+    plain_svc = _make_service("http", product="nginx", version="1.26.1", conf=10)
+
+    baseline = _make_inventory(
+        [_make_host("203.0.113.10", ports=[_make_port(443, service=tls_svc)])]
+    )
+    current = _make_inventory(
+        [_make_host("203.0.113.10", ports=[_make_port(443, service=plain_svc)])]
+    )
+
+    result = diff_inventories(baseline, current)
+    assert result.exit_code == 1
+    assert len(result.envelope["findings"]) == 1
+    finding = result.envelope["findings"][0]
+    assert finding["rule_id"] == "net-service-changed"
+    assert "[ssl]" in finding["message"]
+    assert finding["severity"] == "medium"
+    assert finding["ext_net_evidence_class"] == "verified"

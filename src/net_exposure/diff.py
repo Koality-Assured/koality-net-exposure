@@ -230,7 +230,7 @@ def _host_identity(host: dict[str, Any]) -> str:
         if ip is not None:
             ip_entries.append((ip.version, int(ip), str(ip)))
         else:
-            non_ip_entries.append(f"{entry['addrtype']}:{addr}")
+            non_ip_entries.append(f"{entry['addrtype']}/{addr.replace(':', '-')}")
     if ip_entries:
         ip_entries.sort()
         return ip_entries[0][2]
@@ -294,6 +294,7 @@ def _service_fingerprint(
         service.get("product"),
         service.get("version"),
         service.get("extrainfo"),
+        service.get("tunnel"),
     )
 
 
@@ -301,6 +302,8 @@ def _format_service(service: dict[str, Any] | None) -> str:
     if service is None:
         return "none"
     parts = [service["name"]]
+    if service.get("tunnel"):
+        parts.append(f"[{service['tunnel']}]")
     if service.get("product"):
         parts.append(service["product"])
     if service.get("version"):
@@ -474,6 +477,39 @@ def _emit_script_findings(
         )
 
 
+def _classify_port_added(port: dict[str, Any]) -> tuple[str, str, str, str]:
+    """Return (severity, confidence, evidence_class, note) for a newly added port.
+
+    Factors port state (flapping-prone ``filtered`` and ``closed``) and low-confidence
+    service detection (``conf < 3``) rather than emitting a hard ``high`` finding.
+    """
+    state = port["state"]
+    if "filtered" in state:
+        return ("low", "medium", "likely", f" [likely: flapping-prone state={state}]")
+    if state == "closed":
+        return ("info", "high", "verified", " [info: port state=closed]")
+    if state != "open":
+        return ("low", "medium", "likely", f" [likely: non-open state={state}]")
+
+    service = port.get("service")
+    conf = service.get("conf") if isinstance(service, dict) else None
+    if conf is not None and conf == 0:
+        return (
+            "low",
+            "low",
+            "unverified",
+            f" [unverified: low confidence conf={conf}]",
+        )
+    if conf is not None and conf < 3:
+        return (
+            "low",
+            "low",
+            "likely",
+            f" [likely: low confidence conf={conf}, table-lookup/unprobed]",
+        )
+    return ("high", "high", "verified", "")
+
+
 def _classify_service_change(
     baseline_svc: dict[str, Any] | None,
     current_svc: dict[str, Any] | None,
@@ -573,18 +609,27 @@ def diff_inventories(
             c_ports = _index_ports(c_host, host_id=host_ip, label="current")
             for protocol, portid in sorted(c_ports):
                 c_port = c_ports[(protocol, portid)]
-                svc_desc = _format_service(c_port.get("service"))
+                c_svc = c_port.get("service")
+                svc_desc = _format_service(c_svc)
+                severity, confidence, evidence_class, note = _classify_port_added(
+                    c_port
+                )
+                extra_ext: dict[str, Any] | None = (
+                    {"ext_net_service_conf": c_svc["conf"]}
+                    if isinstance(c_svc, dict) and c_svc.get("conf") is not None
+                    else None
+                )
                 findings.append(
                     _make_finding(
                         host_ip=host_ip,
                         rule_id=RULE_PORT_ADDED,
-                        severity="high",
-                        confidence="high",
-                        evidence_class="verified",
+                        severity=severity,
+                        confidence=confidence,
+                        evidence_class=evidence_class,
                         change_type="port_added",
                         message=(
                             f"Port {protocol}/{portid} ({c_port['state']}, {svc_desc}) "
-                            f"added on new host {host_ip}."
+                            f"added on new host {host_ip}.{note}"
                         ),
                         evidence_payload={
                             "change_type": "port_added",
@@ -592,7 +637,7 @@ def diff_inventories(
                             "portid": portid,
                             "protocol": protocol,
                             "rule_id": RULE_PORT_ADDED,
-                            "service": _service_fingerprint(c_port.get("service")),
+                            "service": _service_fingerprint(c_svc),
                             "state": c_port["state"],
                         },
                         current_nmap_version=current_nmap_version,
@@ -600,6 +645,7 @@ def diff_inventories(
                         ingested_at=canonical_ingested_at,
                         portid=portid,
                         protocol=protocol,
+                        extra_ext=extra_ext,
                     )
                 )
                 _emit_script_findings(
@@ -710,18 +756,27 @@ def diff_inventories(
             c_port = c_ports.get((protocol, portid))
 
             if b_port is None and c_port is not None:
-                svc_desc = _format_service(c_port.get("service"))
+                c_svc = c_port.get("service")
+                svc_desc = _format_service(c_svc)
+                severity, confidence, evidence_class, note = _classify_port_added(
+                    c_port
+                )
+                extra_ext = (
+                    {"ext_net_service_conf": c_svc["conf"]}
+                    if isinstance(c_svc, dict) and c_svc.get("conf") is not None
+                    else None
+                )
                 findings.append(
                     _make_finding(
                         host_ip=host_ip,
                         rule_id=RULE_PORT_ADDED,
-                        severity="high",
-                        confidence="high",
-                        evidence_class="verified",
+                        severity=severity,
+                        confidence=confidence,
+                        evidence_class=evidence_class,
                         change_type="port_added",
                         message=(
                             f"Port {protocol}/{portid} ({c_port['state']}, {svc_desc}) "
-                            f"added on {host_ip}."
+                            f"added on {host_ip}.{note}"
                         ),
                         evidence_payload={
                             "change_type": "port_added",
@@ -729,7 +784,7 @@ def diff_inventories(
                             "portid": portid,
                             "protocol": protocol,
                             "rule_id": RULE_PORT_ADDED,
-                            "service": _service_fingerprint(c_port.get("service")),
+                            "service": _service_fingerprint(c_svc),
                             "state": c_port["state"],
                         },
                         current_nmap_version=current_nmap_version,
@@ -737,6 +792,7 @@ def diff_inventories(
                         ingested_at=canonical_ingested_at,
                         portid=portid,
                         protocol=protocol,
+                        extra_ext=extra_ext,
                     )
                 )
                 _emit_script_findings(
