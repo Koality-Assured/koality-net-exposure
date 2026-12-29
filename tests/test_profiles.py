@@ -675,3 +675,177 @@ def test_profile_symlink_and_ancestor_junction_rejected(tmp_path: Path) -> None:
 def test_builtin_profile_deep_copy_isolation() -> None:
     p = copy.deepcopy(_valid_profile_dict())
     assert validate_profile(p).name == "custom-tcp"
+
+
+def test_dockerfile_copies_profiles_before_wheel_build() -> None:
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    copy_idx = dockerfile.index("COPY profiles/ ./profiles/")
+    build_idx = dockerfile.index("python -m build --wheel")
+    assert copy_idx < build_idx
+
+
+def test_oversized_and_special_files_and_toctou_rejected(tmp_path: Path) -> None:
+    from net_exposure.profiles import MAX_PROFILE_FILE_BYTES, _check_json_depth
+
+    # Oversized profile file (> MAX_PROFILE_FILE_BYTES)
+    oversized = tmp_path / "oversized.json"
+    oversized.write_bytes(b" " * (MAX_PROFILE_FILE_BYTES + 1))
+    res_big = _run_cli(["profile", "validate", str(oversized)])
+    assert res_big.returncode == 2
+    assert b"maximum allowed size" in res_big.stderr
+
+    # Unmatched closing bracket caught in _check_json_depth
+    with pytest.raises(UsageError, match="Unmatched closing bracket"):
+        _check_json_depth("}", label="profile")
+    with pytest.raises(UsageError, match="Unmatched closing bracket"):
+        _check_json_depth("[]]", label="profile")
+
+    # TOCTOU inode swap between lstat and fstat
+    valid_path = _write_json(tmp_path, "valid.json", _valid_profile_dict())
+    real_fstat = os.fstat
+
+    def _swap_fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        return SimpleNamespace(
+            st_mode=st.st_mode,
+            st_dev=st.st_dev,
+            st_ino=st.st_ino + 1,
+            st_size=st.st_size,
+        )
+
+    with patch("net_exposure.profiles.os.fstat", side_effect=_swap_fstat):
+        with pytest.raises(UsageError, match="TOCTOU swap"):
+            load_profile_file(valid_path)
+
+    # Non-regular file caught by fstat
+    def _chr_fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        return SimpleNamespace(
+            st_mode=stat.S_IFCHR | 0o666,
+            st_dev=st.st_dev,
+            st_ino=st.st_ino,
+            st_size=0,
+        )
+
+    with patch("net_exposure.profiles.os.fstat", side_effect=_chr_fstat):
+        with pytest.raises(UsageError, match="not a regular file"):
+            load_profile_file(valid_path)
+
+    # Windows device name (NUL) must exit 2 cleanly without hanging
+    if os.name == "nt":
+        res_nul = _run_cli(["profile", "validate", "NUL"])
+        assert res_nul.returncode == 2
+
+
+def test_build_nmap_argv_revalidates_scripts_and_pacing() -> None:
+    from net_exposure.profiles import PacingSettings, ScanProfile
+
+    targets = normalize_targets(["203.0.113.10"])
+    base = load_profile("tcp-discovery")
+
+    # Disallowed script injected directly onto ScanProfile
+    bad_script_profile = ScanProfile(
+        schema_version=base.schema_version,
+        name=base.name,
+        description=base.description,
+        nmap_version=base.nmap_version,
+        flags=base.flags,
+        scripts=("default",),
+        timeout_seconds=base.timeout_seconds,
+        pacing=base.pacing,
+        profile_hash=base.profile_hash,
+    )
+    with pytest.raises(UsageError, match="Unsupported or disallowed NSE script"):
+        build_nmap_argv("nmap", bad_script_profile, targets, "out.xml")
+
+    # Bad pacing type
+    bad_pacing_type = ScanProfile(
+        schema_version=base.schema_version,
+        name=base.name,
+        description=base.description,
+        nmap_version=base.nmap_version,
+        flags=base.flags,
+        scripts=(),
+        timeout_seconds=base.timeout_seconds,
+        pacing="invalid",  # type: ignore[arg-type]
+        profile_hash=base.profile_hash,
+    )
+    with pytest.raises(UsageError, match="PacingSettings"):
+        build_nmap_argv("nmap", bad_pacing_type, targets, "out.xml")
+
+    # Bool / out-of-range pacing field
+    bad_pacing_bool = ScanProfile(
+        schema_version=base.schema_version,
+        name=base.name,
+        description=base.description,
+        nmap_version=base.nmap_version,
+        flags=("-Pn", "-sT", "-T3", "--open"),
+        scripts=(),
+        timeout_seconds=base.timeout_seconds,
+        pacing=PacingSettings(max_rate=True, max_parallelism=5),  # type: ignore[arg-type]
+        profile_hash=base.profile_hash,
+    )
+    with pytest.raises(UsageError, match="must be an integer"):
+        build_nmap_argv("nmap", bad_pacing_bool, targets, "out.xml")
+
+    # Pacing vs flags mismatch on ScanProfile
+    mismatch_profile = ScanProfile(
+        schema_version=base.schema_version,
+        name=base.name,
+        description=base.description,
+        nmap_version=base.nmap_version,
+        flags=base.flags,  # has --max-rate 100
+        scripts=(),
+        timeout_seconds=base.timeout_seconds,
+        pacing=PacingSettings(max_rate=50, max_parallelism=10),
+        profile_hash=base.profile_hash,
+    )
+    with pytest.raises(UsageError, match="does not match"):
+        build_nmap_argv("nmap", mismatch_profile, targets, "out.xml")
+
+
+def test_leading_zeros_c1_controls_and_bidi_format_chars_rejected() -> None:
+    # Leading zeros rejected; "0" allowed for --version-intensity
+    assert validate_profile_flags(["-Pn", "-sV", "--version-intensity", "0"]) == (
+        "-Pn",
+        "-sV",
+        "--version-intensity",
+        "0",
+    )
+    for bad_int in ("00", "01", "050", "0100"):
+        with pytest.raises(UsageError, match="canonical ASCII integer"):
+            validate_profile_flags(["-Pn", "--max-rate", bad_int])
+    with pytest.raises(UsageError, match="canonical ASCII integer"):
+        validate_profile_flags(["-Pn", "-sV", "--version-intensity", "00"])
+
+    # C1 controls (0x80-0x9F) and Unicode Cf (BiDi / zero-width) rejected in description
+    for bad_char in ("\u0085", "\u009b", "\u202e", "\u200b", "\u200e"):
+        with pytest.raises(UsageError, match="control characters"):
+            validate_profile(_valid_profile_dict(description=f"ok{bad_char}text"))
+
+
+def test_cross_drive_relative_path_checks_reparse_ancestors(tmp_path: Path) -> None:
+    from net_exposure.profiles import _reject_reparse_or_symlink
+
+    if os.name != "nt":
+        pytest.skip("Windows drive-relative path semantics")
+
+    # Verify D:sub\profile.json resolves against drive D:'s cwd rather than C:'s cwd.
+    drive_cwd = Path(r"D:\work")
+    target = Path(r"D:sub\profile.json")
+    inspected: list[Path] = []
+    fake_stat = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_file_attributes=0)
+
+    def _recording_lstat(p: os.PathLike[str] | str) -> Any:
+        inspected.append(Path(p))
+        return fake_stat
+
+    with (
+        patch("net_exposure.profiles.os.path.abspath", return_value=str(drive_cwd)),
+        patch("net_exposure.profiles.os.lstat", side_effect=_recording_lstat),
+    ):
+        _reject_reparse_or_symlink(target, label="profile")
+
+    assert Path(r"D:\work\sub\profile.json") in inspected

@@ -23,8 +23,10 @@ from net_exposure.profiles import (
     MAX_INT_DIGITS,
     MAX_JSON_DEPTH,
     PINNED_NMAP_VERSION,
+    PacingSettings,
     ScanProfile,
     _check_json_depth,
+    _check_pacing_flag_consistency,
     _check_single_reparse_or_symlink,
     _has_surrogate,
     _parse_finite_float,
@@ -37,8 +39,10 @@ from net_exposure.profiles import (
     load_strict_json_object,
     resolve_profile,
     serialize_json_bytes,
+    validate_pacing,
     validate_profile,
     validate_profile_flags,
+    validate_profile_scripts,
 )
 
 CAPTURE_SCHEMA_VERSION = "1"
@@ -258,14 +262,25 @@ def build_nmap_argv(
         raise UsageError("Cannot build nmap command without targets.")
     _ensure_single_ip_family(targets)
     flags = list(validate_profile_flags(profile.flags))
+    if not isinstance(profile.pacing, PacingSettings):
+        raise UsageError("Scan profile 'pacing' must be a PacingSettings instance.")
+    pacing_raw: dict[str, Any] = {
+        "max_rate": profile.pacing.max_rate,
+        "max_parallelism": profile.pacing.max_parallelism,
+    }
+    if profile.pacing.min_parallelism is not None:
+        pacing_raw["min_parallelism"] = profile.pacing.min_parallelism
+    pacing = validate_pacing(pacing_raw)
+    _check_pacing_flag_consistency(tuple(flags), pacing)
+    scripts = validate_profile_scripts(profile.scripts)
     if "--max-rate" not in flags:
-        flags.extend(["--max-rate", str(profile.pacing.max_rate)])
-    if profile.pacing.min_parallelism is not None and "--min-parallelism" not in flags:
-        flags.extend(["--min-parallelism", str(profile.pacing.min_parallelism)])
+        flags.extend(["--max-rate", str(pacing.max_rate)])
+    if pacing.min_parallelism is not None and "--min-parallelism" not in flags:
+        flags.extend(["--min-parallelism", str(pacing.min_parallelism)])
     if "--max-parallelism" not in flags:
-        flags.extend(["--max-parallelism", str(profile.pacing.max_parallelism)])
-    if profile.scripts:
-        flags.extend(["--script", ",".join(profile.scripts)])
+        flags.extend(["--max-parallelism", str(pacing.max_parallelism)])
+    if scripts:
+        flags.extend(["--script", ",".join(scripts)])
     if all(t.version == 6 for t in targets) and "-6" not in flags:
         flags.insert(0, "-6")
     formatted_targets = [_format_network(t) for t in targets]

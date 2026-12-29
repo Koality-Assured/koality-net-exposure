@@ -8,6 +8,7 @@ import math
 import os
 import re
 import stat
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
@@ -26,6 +27,8 @@ MAX_RATE_LIMIT = 10000
 MAX_PARALLELISM_LIMIT = 256
 MAX_JSON_DEPTH = 64
 MAX_INT_DIGITS = 64
+MAX_JSON_FILE_BYTES = 1024 * 1024
+MAX_PROFILE_FILE_BYTES = 256 * 1024
 PINNED_NMAP_VERSION = "7.993"
 SUPPORTED_NMAP_VERSIONS: frozenset[str] = frozenset({PINNED_NMAP_VERSION})
 
@@ -38,6 +41,7 @@ BUILT_IN_PROFILE_NAMES: tuple[str, ...] = (
 _REPO_PROFILES_DIR = Path(__file__).resolve().parents[2] / "profiles"
 
 _ASCII_INT_RE = re.compile(r"\A[0-9]+\Z")
+_ASCII_CANONICAL_INT_RE = re.compile(r"\A(?:0|[1-9][0-9]*)\Z")
 _PROFILE_NAME_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
 _NMAP_VERSION_RE = re.compile(r"\A[0-9]+(?:\.[0-9]+){1,2}\Z")
 _SCRIPT_NAME_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,63}\Z")
@@ -46,7 +50,10 @@ _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x
 
 
 def _has_control_chars(text: str) -> bool:
-    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+    return any(
+        ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or unicodedata.category(ch) == "Cf"
+        for ch in text
+    )
 
 
 def _has_surrogate(text: str) -> bool:
@@ -127,6 +134,8 @@ def _check_json_depth(
                 )
         elif ch in "}]":
             depth -= 1
+            if depth < 0:
+                raise UsageError(f"Unmatched closing bracket in {label} JSON.")
 
 
 def _reject_surrogates_in_json(obj: Any, *, label: str = "JSON") -> None:
@@ -171,7 +180,16 @@ def _check_single_reparse_or_symlink(path: Path, *, label: str) -> None:
 
 def _reject_reparse_or_symlink(path: Path, *, label: str) -> None:
     """Reject symlinks, NTFS junctions, and reparse points on any path component."""
-    base = path if path.is_absolute() else Path.cwd() / path
+    if path.is_absolute():
+        base = path
+    elif path.drive and not path.root:
+        # Resolve Windows drive-relative paths (e.g. D:sub\profile.json) against
+        # that drive's current directory without collapsing `..` components.
+        drive_cwd = Path(os.path.abspath(f"{path.drive}."))
+        rel_parts = path.parts[1:] if path.parts else ()
+        base = drive_cwd.joinpath(*rel_parts)
+    else:
+        base = Path.cwd().joinpath(*path.parts)
     parts = base.parts
     if not parts:
         return
@@ -195,20 +213,9 @@ def _sha256_canonical(obj: Any) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
-def load_strict_json_object(path: Path, *, label: str) -> dict[str, Any]:
-    """Read and strictly parse a JSON object file with symlink/depth/surrogate/int guards."""
-    _reject_reparse_or_symlink(path, label=label)
-    if not path.exists():
-        raise UsageError(f"{label.capitalize()} file not found: {path}")
-    if path.is_dir():
-        raise UsageError(
-            f"{label.capitalize()} path is a directory, expected a file: {path}"
-        )
-    try:
-        raw_text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise UsageError(f"Failed to read {label} file {path}: {exc}") from exc
-
+def _parse_strict_json_object_text(
+    raw_text: str, *, label: str, source: str
+) -> dict[str, Any]:
     _check_json_depth(raw_text, max_depth=MAX_JSON_DEPTH, label=label)
 
     try:
@@ -220,7 +227,7 @@ def load_strict_json_object(path: Path, *, label: str) -> dict[str, Any]:
             parse_int=lambda tok: _parse_bounded_int(tok, label=label),
         )
     except (json.JSONDecodeError, RecursionError, ValueError) as exc:
-        raise UsageError(f"Invalid JSON in {label} file {path}: {exc}") from exc
+        raise UsageError(f"Invalid JSON in {label} file {source}: {exc}") from exc
 
     _reject_surrogates_in_json(data, label=label)
 
@@ -229,17 +236,105 @@ def load_strict_json_object(path: Path, *, label: str) -> dict[str, Any]:
     return data
 
 
+def _read_regular_file_bounded(path: Path, *, label: str, max_bytes: int) -> bytes:
+    """Open a regular file without following symlinks, verifying inode and size cap."""
+    try:
+        lstat_res = os.lstat(path)
+    except FileNotFoundError as exc:
+        raise UsageError(f"{label.capitalize()} file not found: {path}") from exc
+    except OSError as exc:
+        raise UsageError(f"Failed to inspect {label} file {path}: {exc}") from exc
+
+    if stat.S_ISLNK(lstat_res.st_mode):
+        raise UsageError(f"Refusing symlink for {label} path: {path}")
+    file_attrs = getattr(lstat_res, "st_file_attributes", 0)
+    if isinstance(file_attrs, int) and (file_attrs & _FILE_ATTRIBUTE_REPARSE_POINT):
+        raise UsageError(f"Refusing reparse point/junction for {label} path: {path}")
+    if stat.S_ISDIR(lstat_res.st_mode):
+        raise UsageError(
+            f"{label.capitalize()} path is a directory, expected a file: {path}"
+        )
+    if not stat.S_ISREG(lstat_res.st_mode):
+        raise UsageError(f"{label.capitalize()} path is not a regular file: {path}")
+    if lstat_res.st_size > max_bytes:
+        raise UsageError(
+            f"{label.capitalize()} file exceeds maximum allowed size ({max_bytes} bytes): {path}"
+        )
+
+    open_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(path, open_flags)
+    except OSError as exc:
+        raise UsageError(f"Failed to open {label} file {path}: {exc}") from exc
+
+    try:
+        fstat_res = os.fstat(fd)
+        if not stat.S_ISREG(fstat_res.st_mode):
+            raise UsageError(f"{label.capitalize()} path is not a regular file: {path}")
+        if (fstat_res.st_dev, fstat_res.st_ino) != (
+            lstat_res.st_dev,
+            lstat_res.st_ino,
+        ):
+            raise UsageError(
+                f"{label.capitalize()} file changed while opening (possible TOCTOU swap): {path}"
+            )
+        if fstat_res.st_size > max_bytes:
+            raise UsageError(
+                f"{label.capitalize()} file exceeds maximum allowed size ({max_bytes} bytes): {path}"
+            )
+
+        chunks: list[bytes] = []
+        total = 0
+        limit = max_bytes + 1
+        while total < limit:
+            chunk = os.read(fd, min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                raise UsageError(
+                    f"{label.capitalize()} file exceeds maximum allowed size ({max_bytes} bytes): {path}"
+                )
+        return b"".join(chunks)
+    except OSError as exc:
+        raise UsageError(f"Failed to read {label} file {path}: {exc}") from exc
+    finally:
+        os.close(fd)
+
+
+def load_strict_json_object(
+    path: Path, *, label: str, max_bytes: int = MAX_JSON_FILE_BYTES
+) -> dict[str, Any]:
+    """Read and strictly parse a JSON object file with symlink/TOCTOU/size/depth/surrogate/int guards."""
+    _reject_reparse_or_symlink(path, label=label)
+    raw_bytes = _read_regular_file_bounded(path, label=label, max_bytes=max_bytes)
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise UsageError(f"Failed to read {label} file {path}: {exc}") from exc
+    return _parse_strict_json_object_text(raw_text, label=label, source=str(path))
+
+
 def _validate_int_range(flag: str, low: int, high: int) -> Callable[[str], int]:
     def _check(value: str) -> int:
-        if len(value) > MAX_INT_DIGITS or _ASCII_INT_RE.fullmatch(value) is None:
+        if (
+            len(value) > MAX_INT_DIGITS
+            or _ASCII_CANONICAL_INT_RE.fullmatch(value) is None
+        ):
             raise UsageError(
-                f"Invalid value for profile flag {flag}: expected ASCII integer in [{low}, {high}], got {value!r}."
+                f"Invalid value for profile flag {flag}: expected canonical ASCII integer in [{low}, {high}], got {value!r}."
             )
         try:
             parsed = int(value, 10)
         except ValueError as exc:
             raise UsageError(
-                f"Invalid value for profile flag {flag}: expected ASCII integer in [{low}, {high}], got {value!r}."
+                f"Invalid value for profile flag {flag}: expected canonical ASCII integer in [{low}, {high}], got {value!r}."
             ) from exc
         if not (low <= parsed <= high):
             raise UsageError(
@@ -738,29 +833,24 @@ def _load_builtin_profile_raw(name: str) -> dict[str, Any]:
     try:
         pkg_file = resources.files("net_exposure").joinpath("profiles", filename)
         if pkg_file.is_file():
-            raw_text = pkg_file.read_text(encoding="utf-8")
-            _check_json_depth(raw_text, max_depth=MAX_JSON_DEPTH, label="profile")
-            data = json.loads(
-                raw_text,
-                object_pairs_hook=lambda pairs: _reject_duplicate_keys(
-                    pairs, label="profile"
-                ),
-                parse_constant=lambda tok: _reject_json_constant(tok, label="profile"),
-                parse_float=lambda tok: _parse_finite_float(tok, label="profile"),
-                parse_int=lambda tok: _parse_bounded_int(tok, label="profile"),
-            )
-            _reject_surrogates_in_json(data, label="profile")
-            if not isinstance(data, dict):
+            raw_bytes = pkg_file.read_bytes()
+            if len(raw_bytes) > MAX_PROFILE_FILE_BYTES:
                 raise UsageError(
-                    f"Built-in profile {name!r} JSON root must be an object."
+                    f"Built-in profile {name!r} exceeds maximum allowed size "
+                    f"({MAX_PROFILE_FILE_BYTES} bytes)."
                 )
-            return data
-    except (FileNotFoundError, ModuleNotFoundError, OSError):
+            raw_text = raw_bytes.decode("utf-8")
+            return _parse_strict_json_object_text(
+                raw_text, label="profile", source=filename
+            )
+    except (FileNotFoundError, ModuleNotFoundError, OSError, UnicodeDecodeError):
         pass
 
     repo_file = _REPO_PROFILES_DIR / filename
     if repo_file.is_file():
-        return load_strict_json_object(repo_file, label="profile")
+        return load_strict_json_object(
+            repo_file, label="profile", max_bytes=MAX_PROFILE_FILE_BYTES
+        )
 
     raise UsageError(f"Built-in scan profile file not found: {filename}")
 
@@ -784,7 +874,9 @@ def load_profile(name: str = DEFAULT_PROFILE_NAME) -> ScanProfile:
 
 def load_profile_file(path: Path) -> ScanProfile:
     """Load and strictly validate a declarative scan profile JSON file."""
-    raw = load_strict_json_object(path, label="profile")
+    raw = load_strict_json_object(
+        path, label="profile", max_bytes=MAX_PROFILE_FILE_BYTES
+    )
     return validate_profile(raw)
 
 
@@ -798,7 +890,13 @@ def _looks_like_profile_path(value: str) -> bool:
 
 
 def resolve_profile(name_or_path: str = DEFAULT_PROFILE_NAME) -> ScanProfile:
-    """Resolve either a built-in profile name or a path to a profile JSON file."""
+    """Resolve either a built-in profile name or a path to a profile JSON file.
+
+    Precedence: built-in profile names always take precedence over bare filenames
+    in the current working directory. Pass an explicit path separator (for example
+    ``./tcp-discovery`` or ``dir/profile.json``) or a ``.json`` suffix to load a
+    profile file from disk.
+    """
     if not isinstance(name_or_path, str) or not name_or_path.strip():
         raise UsageError("Scan profile name or path must be a non-empty string.")
     if name_or_path in BUILT_IN_PROFILES:
