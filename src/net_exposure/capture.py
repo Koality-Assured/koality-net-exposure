@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import math
+import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
@@ -20,6 +23,8 @@ from net_exposure.parser import parse_nmap_xml, serialize_inventory
 CAPTURE_SCHEMA_VERSION = "1"
 DEFAULT_PROFILE_NAME = "tcp-discovery"
 DEFAULT_CAPTURE_TIMEOUT_SECONDS = 300
+MAX_JSON_DEPTH = 64
+MAX_INT_DIGITS = 64
 PINNED_NMAP_VERSION = "7.993"
 CAPTURE_XML_FILENAME = "capture.xml"
 INVENTORY_JSON_FILENAME = "inventory.json"
@@ -28,16 +33,23 @@ _EPHEMERAL_XML_PLACEHOLDER = "<ephemeral>/capture.xml"
 
 _ASCII_INT_RE = re.compile(r"\A[0-9]+\Z")
 _SHELL_META_RE = re.compile(r"[;&|`$<>()\r\n\0]")
+_FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+_IPV4_MAPPED_V6 = ipaddress.IPv6Network("::ffff:0:0/96")
 _IPNet = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
 def _validate_int_range(flag: str, low: int, high: int) -> Callable[[str], None]:
     def _check(value: str) -> None:
-        if _ASCII_INT_RE.fullmatch(value) is None:
+        if len(value) > MAX_INT_DIGITS or _ASCII_INT_RE.fullmatch(value) is None:
             raise UsageError(
                 f"Invalid value for profile flag {flag}: expected integer in [{low}, {high}], got {value!r}."
             )
-        parsed = int(value, 10)
+        try:
+            parsed = int(value, 10)
+        except ValueError as exc:
+            raise UsageError(
+                f"Invalid value for profile flag {flag}: expected integer in [{low}, {high}], got {value!r}."
+            ) from exc
         if not (low <= parsed <= high):
             raise UsageError(
                 f"Value for profile flag {flag} out of range [{low}, {high}]: {parsed}."
@@ -175,14 +187,117 @@ def _reject_json_constant(token: str) -> NoReturn:
     raise UsageError(f"Invalid JSON constant in allowlist: {token}")
 
 
+def _parse_finite_float(token: str) -> float:
+    try:
+        value = float(token)
+    except ValueError as exc:
+        raise UsageError(f"Invalid float in allowlist JSON: {token}") from exc
+    if not math.isfinite(value):
+        raise UsageError(f"Non-finite float in allowlist JSON: {token}")
+    return value
+
+
+def _check_json_depth(raw_text: str, *, max_depth: int = MAX_JSON_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escape = False
+    for ch in raw_text:
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                raise UsageError(
+                    f"Allowlist JSON exceeds maximum nesting depth of {max_depth}."
+                )
+        elif ch in "}]":
+            depth -= 1
+
+
+def _has_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _reject_surrogates_in_json(obj: Any) -> None:
+    stack: list[Any] = [obj]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, str):
+            if _has_surrogate(current):
+                raise UsageError(
+                    "Allowlist JSON contains disallowed lone UTF-16 surrogate character."
+                )
+        elif isinstance(current, dict):
+            for key, value in current.items():
+                stack.append(key)
+                stack.append(value)
+        elif isinstance(current, list):
+            stack.extend(current)
+
+
+def _reject_reparse_or_symlink(path: Path, *, label: str) -> None:
+    """Reject symlinks, NTFS junctions, and reparse points."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise UsageError(f"Failed to inspect {label} path {path}: {exc}") from exc
+
+    if stat.S_ISLNK(st.st_mode):
+        raise UsageError(f"Refusing symlink for {label} path: {path}")
+    file_attrs = getattr(st, "st_file_attributes", 0)
+    if isinstance(file_attrs, int) and (file_attrs & _FILE_ATTRIBUTE_REPARSE_POINT):
+        raise UsageError(f"Refusing reparse point/junction for {label} path: {path}")
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            if is_junction():
+                raise UsageError(f"Refusing junction for {label} path: {path}")
+        except OSError as exc:
+            raise UsageError(f"Failed to inspect {label} path {path}: {exc}") from exc
+
+
+def _validate_allowlist_text_field(value: Any, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise UsageError(
+            f"Allowlist missing required non-empty string field '{field_name}'."
+        )
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise UsageError(
+            f"Allowlist field '{field_name}' must not contain control characters."
+        )
+    if _has_surrogate(value):
+        raise UsageError(
+            f"Allowlist field '{field_name}' contains disallowed UTF-16 surrogate."
+        )
+    stripped = value.strip()
+    if not stripped:
+        raise UsageError(
+            f"Allowlist missing required non-empty string field '{field_name}'."
+        )
+    return stripped
+
+
 def _sha256_canonical(obj: Any) -> str:
-    canonical = json.dumps(
-        obj,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
+    try:
+        canonical = json.dumps(
+            obj,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (UnicodeEncodeError, ValueError, TypeError) as exc:
+        raise UsageError(f"Failed to canonicalize JSON for hashing: {exc}") from exc
     return hashlib.sha256(canonical).hexdigest()
 
 
@@ -215,13 +330,31 @@ def parse_ip_target(raw: str, *, label: str = "target") -> _IPNet:
 
     try:
         if "/" in raw:
-            return ipaddress.ip_network(raw, strict=True)
-        addr = ipaddress.ip_address(raw)
-        return ipaddress.ip_network(addr, strict=True)
+            net: _IPNet = ipaddress.ip_network(raw, strict=True)
+        else:
+            addr = ipaddress.ip_address(raw)
+            net = ipaddress.ip_network(addr, strict=True)
     except ValueError as exc:
         raise UsageError(
             f"Invalid {label} {raw!r}: expected an IPv4/IPv6 address or strict CIDR ({exc})."
         ) from exc
+
+    if net.version == 6 and (
+        net.network_address.ipv4_mapped is not None or net.overlaps(_IPV4_MAPPED_V6)
+    ):
+        raise UsageError(
+            f"Invalid {label} {raw!r}: IPv4-mapped IPv6 addresses/ranges are not allowed."
+        )
+    return net
+
+
+def _ensure_single_ip_family(targets: Sequence[_IPNet]) -> None:
+    versions = {t.version for t in targets}
+    if len(versions) > 1:
+        raise UsageError(
+            "Cannot mix IPv4 and IPv6 targets in a single nmap invocation; "
+            "run separate captures per IP family."
+        )
 
 
 def normalize_targets(targets: Sequence[str]) -> tuple[_IPNet, ...]:
@@ -229,7 +362,9 @@ def normalize_targets(targets: Sequence[str]) -> tuple[_IPNet, ...]:
     if not targets:
         raise UsageError("At least one --target is required.")
     parsed = {parse_ip_target(t, label="target") for t in targets}
-    return tuple(sorted(parsed, key=_network_sort_key))
+    ordered = tuple(sorted(parsed, key=_network_sort_key))
+    _ensure_single_ip_family(ordered)
+    return ordered
 
 
 def validate_profile_flags(flags: Sequence[str]) -> tuple[str, ...]:
@@ -330,6 +465,7 @@ def load_profile(name: str = DEFAULT_PROFILE_NAME) -> ScanProfile:
 
 def load_allowlist(path: Path) -> Allowlist:
     """Load and strictly validate a JSON authorization allowlist file."""
+    _reject_reparse_or_symlink(path, label="allowlist")
     if not path.exists():
         raise UsageError(f"Allowlist file not found: {path}")
     if path.is_dir():
@@ -339,29 +475,27 @@ def load_allowlist(path: Path) -> Allowlist:
     except (OSError, UnicodeDecodeError) as exc:
         raise UsageError(f"Failed to read allowlist file {path}: {exc}") from exc
 
+    _check_json_depth(raw_text, max_depth=MAX_JSON_DEPTH)
+
     try:
         data = json.loads(
             raw_text,
             object_pairs_hook=_reject_duplicate_keys,
             parse_constant=_reject_json_constant,
+            parse_float=_parse_finite_float,
         )
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
         raise UsageError(f"Invalid JSON in allowlist file {path}: {exc}") from exc
+
+    _reject_surrogates_in_json(data)
 
     if not isinstance(data, dict):
         raise UsageError("Allowlist JSON root must be an object.")
 
-    purpose = data.get("purpose")
-    if not isinstance(purpose, str) or not purpose.strip():
-        raise UsageError("Allowlist missing required non-empty string field 'purpose'.")
-    purpose = purpose.strip()
-
-    authorization_ref = data.get("authorization_ref")
-    if not isinstance(authorization_ref, str) or not authorization_ref.strip():
-        raise UsageError(
-            "Allowlist missing required non-empty string field 'authorization_ref'."
-        )
-    authorization_ref = authorization_ref.strip()
+    purpose = _validate_allowlist_text_field(data.get("purpose"), "purpose")
+    authorization_ref = _validate_allowlist_text_field(
+        data.get("authorization_ref"), "authorization_ref"
+    )
 
     raw_targets = data.get("targets")
     if not isinstance(raw_targets, list) or not raw_targets:
@@ -411,6 +545,7 @@ def build_nmap_argv(
     """Construct the exact argument list for `subprocess.run(..., shell=False)`."""
     if not targets:
         raise UsageError("Cannot build nmap command without targets.")
+    _ensure_single_ip_family(targets)
     flags = list(validate_profile_flags(profile.flags))
     if all(t.version == 6 for t in targets) and "-6" not in flags:
         flags.insert(0, "-6")
@@ -459,6 +594,7 @@ def build_dry_run_plan(
 
 
 def _write_bytes_file(path: Path, data: bytes) -> None:
+    _reject_reparse_or_symlink(path, label="output file")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -467,6 +603,7 @@ def _write_bytes_file(path: Path, data: bytes) -> None:
 
 
 def _read_xml_file(path: Path) -> bytes:
+    _reject_reparse_or_symlink(path, label="fixture XML")
     if not path.exists():
         raise UsageError(f"Fixture XML file not found: {path}")
     if path.is_dir():
@@ -533,8 +670,20 @@ def run_capture(
         raise UsageError("--dry-run and --fixture-xml are mutually exclusive.")
     if out_dir is not None and out_file is not None:
         raise UsageError("--out-dir and --out are mutually exclusive.")
-    if timeout_seconds <= 0:
-        raise UsageError(f"Capture timeout must be positive, got {timeout_seconds}.")
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, int)
+        or timeout_seconds <= 0
+    ):
+        raise UsageError(
+            f"Capture timeout must be a positive integer, got {timeout_seconds!r}."
+        )
+    if out_dir is not None:
+        _reject_reparse_or_symlink(out_dir, label="output directory")
+    if out_file is not None:
+        _reject_reparse_or_symlink(out_file, label="output file")
+    if fixture_xml_path is not None:
+        _reject_reparse_or_symlink(fixture_xml_path, label="fixture XML")
 
     profile = load_profile(profile_name)
     normalized_targets = normalize_targets(targets)
@@ -597,6 +746,7 @@ def run_capture(
         )
 
     if out_dir is not None:
+        _reject_reparse_or_symlink(out_dir, label="output directory")
         try:
             out_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -604,11 +754,13 @@ def run_capture(
                 f"Failed to create output directory {out_dir}: {exc}"
             ) from exc
         xml_dest = out_dir / CAPTURE_XML_FILENAME
+        json_dest = out_dir / INVENTORY_JSON_FILENAME
+        _reject_reparse_or_symlink(xml_dest, label="XML output")
+        _reject_reparse_or_symlink(json_dest, label="inventory output")
         argv = build_nmap_argv(nmap_bin, profile, normalized_targets, str(xml_dest))
         xml_bytes = _execute_nmap(argv, xml_dest, timeout_seconds=timeout_seconds)
         inventory = parse_nmap_xml(xml_bytes, profile_hash=profile.profile_hash)
         payload = serialize_inventory(inventory)
-        json_dest = out_dir / INVENTORY_JSON_FILENAME
         _write_bytes_file(json_dest, payload)
         return CaptureResult(
             mode="live",

@@ -190,14 +190,19 @@ def test_allowlist_fail_closed_refusals(tmp_path: Path) -> None:
     assert out_of_scope_ip.returncode == 2
     assert b"outside allowlist" in out_of_scope_ip.stderr
 
-    # Out-of-scope CIDR (broader /23 covering allowed /24).
+    # Out-of-scope CIDR (broader RFC 5737 /24 covering allowed /25).
+    narrow_allowlist = _write_allowlist(
+        tmp_path,
+        targets=["203.0.113.0/25", "2001:db8::/64"],
+        filename="narrow_allowlist.json",
+    )
     out_of_scope_cidr = _run_cli(
         [
             "capture",
             "--target",
-            "203.0.112.0/23",
+            "203.0.113.0/24",
             "--allowlist",
-            str(allowlist),
+            str(narrow_allowlist),
             "--dry-run",
         ]
     )
@@ -572,3 +577,185 @@ def test_capture_mutually_exclusive_flags_exit_2() -> None:
         ]
     )
     assert res.returncode == 2
+
+
+def test_mixed_ip_families_and_ipv4_mapped_ipv6_rejected(tmp_path: Path) -> None:
+    allowlist = _write_allowlist(tmp_path, targets=["203.0.113.0/24", "2001:db8::/64"])
+
+    mixed = _run_cli(
+        [
+            "capture",
+            "--target",
+            "203.0.113.10",
+            "--target",
+            "2001:db8::1",
+            "--allowlist",
+            str(allowlist),
+            "--dry-run",
+        ]
+    )
+    assert mixed.returncode == 2
+    assert b"Cannot mix IPv4 and IPv6" in mixed.stderr
+
+    for mapped in ("::ffff:203.0.113.10", "::ffff:0:0/96", "::/0"):
+        res = _run_cli(
+            [
+                "capture",
+                "--target",
+                mapped,
+                "--dry-run",
+            ]
+        )
+        assert res.returncode == 2, f"expected exit 2 for mapped target {mapped!r}"
+        assert b"IPv4-mapped IPv6" in res.stderr
+
+
+def test_allowlist_hardening_depth_surrogates_floats_controls(tmp_path: Path) -> None:
+    # Excessive nesting depth (> MAX_JSON_DEPTH).
+    deep = tmp_path / "deep.json"
+    deep.write_text("{" * 70 + "}" * 70, encoding="utf-8")
+    res_deep = _run_cli(
+        ["capture", "--target", "203.0.113.10", "--allowlist", str(deep), "--dry-run"]
+    )
+    assert res_deep.returncode == 2
+    assert b"nesting depth" in res_deep.stderr
+
+    # Lone UTF-16 surrogate in JSON escape.
+    surrogate = tmp_path / "surrogate.json"
+    surrogate.write_text(
+        '{"targets": ["203.0.113.10"], "purpose": "ok\\uD800", "authorization_ref": "AUTH-1"}',
+        encoding="utf-8",
+    )
+    res_surrogate = _run_cli(
+        [
+            "capture",
+            "--target",
+            "203.0.113.10",
+            "--allowlist",
+            str(surrogate),
+            "--dry-run",
+        ]
+    )
+    assert res_surrogate.returncode == 2
+    assert b"surrogate" in res_surrogate.stderr
+
+    # Overflowing float literal (1e999 / -1e999 -> inf / -inf).
+    for token in ("1e999", "-1e999"):
+        inf_file = tmp_path / f"inf_{token.replace('-', 'neg')}.json"
+        inf_file.write_text(
+            f'{{"targets": ["203.0.113.10"], "purpose": "ok", '
+            f'"authorization_ref": "AUTH-1", "extra": {token}}}',
+            encoding="utf-8",
+        )
+        res_inf = _run_cli(
+            [
+                "capture",
+                "--target",
+                "203.0.113.10",
+                "--allowlist",
+                str(inf_file),
+                "--dry-run",
+            ]
+        )
+        assert res_inf.returncode == 2
+        assert b"Non-finite float" in res_inf.stderr
+
+    # Control characters (including trailing newline) must not be silently stripped.
+    for field_name, bad_val in (
+        ("purpose", "ok\\n"),
+        ("authorization_ref", "AUTH-1\\r"),
+        ("purpose", "ok\\u0000"),
+    ):
+        ctrl = tmp_path / f"ctrl_{field_name}.json"
+        payload = '{"targets": ["203.0.113.10"], "purpose": "ok", "authorization_ref": "AUTH-1"}'
+        if field_name == "purpose":
+            payload = f'{{"targets": ["203.0.113.10"], "purpose": "{bad_val}", "authorization_ref": "AUTH-1"}}'
+        else:
+            payload = f'{{"targets": ["203.0.113.10"], "purpose": "ok", "authorization_ref": "{bad_val}"}}'
+        ctrl.write_text(payload, encoding="utf-8")
+        res_ctrl = _run_cli(
+            [
+                "capture",
+                "--target",
+                "203.0.113.10",
+                "--allowlist",
+                str(ctrl),
+                "--dry-run",
+            ]
+        )
+        assert res_ctrl.returncode == 2
+        assert b"control characters" in res_ctrl.stderr
+
+
+def test_huge_profile_int_and_bool_timeout_rejected(tmp_path: Path) -> None:
+    from net_exposure.capture import run_capture
+
+    with pytest.raises(UsageError, match="Invalid value for profile flag"):
+        validate_profile_flags(["--top-ports", "1" * 5000])
+
+    allowlist = _write_allowlist(tmp_path)
+    with pytest.raises(UsageError, match="positive integer"):
+        run_capture(
+            targets=["203.0.113.10"],
+            allowlist_path=allowlist,
+            dry_run=True,
+            timeout_seconds=True,  # type: ignore[arg-type]
+        )
+
+
+def test_symlink_and_reparse_point_paths_rejected(tmp_path: Path) -> None:
+    import stat
+    from types import SimpleNamespace
+
+    from net_exposure.capture import run_capture
+
+    fixture = FIXTURES_DIR / "nmap_7_80.xml"
+    out_dir = tmp_path / "out"
+    fake_symlink = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_file_attributes=0)
+    fake_reparse = SimpleNamespace(
+        st_mode=stat.S_IFDIR | 0o755, st_file_attributes=0x0400
+    )
+
+    real_lstat = os.lstat
+
+    def _mock_lstat_for(target: Path, fake_stat: Any) -> Any:
+        def _lstat(path: os.PathLike[str] | str) -> Any:
+            if Path(path) == target:
+                return fake_stat
+            return real_lstat(path)
+
+        return _lstat
+
+    # Reject symlinked --out-dir.
+    with patch("net_exposure.capture.os.lstat", _mock_lstat_for(out_dir, fake_symlink)):
+        with pytest.raises(UsageError, match="Refusing symlink"):
+            run_capture(
+                targets=["203.0.113.10"],
+                fixture_xml_path=fixture,
+                out_dir=out_dir,
+            )
+
+    # Reject NTFS reparse-point/junction --out-dir.
+    with patch("net_exposure.capture.os.lstat", _mock_lstat_for(out_dir, fake_reparse)):
+        with pytest.raises(UsageError, match="Refusing reparse point/junction"):
+            run_capture(
+                targets=["203.0.113.10"],
+                fixture_xml_path=fixture,
+                out_dir=out_dir,
+            )
+
+    # Reject symlinked --fixture-xml.
+    with patch("net_exposure.capture.os.lstat", _mock_lstat_for(fixture, fake_symlink)):
+        with pytest.raises(UsageError, match="Refusing symlink"):
+            run_capture(
+                targets=["203.0.113.10"],
+                fixture_xml_path=fixture,
+            )
+
+    # Reject NTFS reparse-point --fixture-xml.
+    with patch("net_exposure.capture.os.lstat", _mock_lstat_for(fixture, fake_reparse)):
+        with pytest.raises(UsageError, match="Refusing reparse point/junction"):
+            run_capture(
+                targets=["203.0.113.10"],
+                fixture_xml_path=fixture,
+            )
